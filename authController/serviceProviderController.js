@@ -43,7 +43,34 @@ exports.upsertMine = async (req, res) => {
       paymentMethods: cleanArray(body.paymentMethods).filter(x => ['cash','transfer','mercadopago','card'].includes(x)), active: body.active !== false && body.active !== 'false',
     };
     if (body.lat && body.lng) update.location = { type: 'Point', coordinates: [Number(body.lng), Number(body.lat)] };
-    const current = await ServiceProvider.findOne({ owner: req.user.id });
+    const current = await ServiceProvider.findOne({ owner: req.user.id }).select('+professionalRegistration');
+    const number = update.professionalRegistration;
+    const nursing = trades.find(t => /enfermer/i.test(t));
+    const proof = body.licenseProof || '';
+    const trade = String(body.licenseTrade || nursing || trades[0]).trim();
+    const publish = body.publishLicense === 'yes';
+    const same = current && current.professionalRegistration === number &&
+      current.displayName === update.displayName && current.licenseTrade === trade &&
+      trades.includes(trade) && (!nursing || trade === nursing);
+    const invalid = message => res.status(400).json({message});
+    if (nursing && !/[0-9]/.test(number)) return invalid('Ingresá la matrícula de enfermería.');
+    if (number.length > 80 || (publish && (!number || !/\d/.test(number) || !trades.includes(trade) || trade.length > 90 || (nursing && trade !== nursing))))
+      return invalid('Revisá el número de matrícula y la especialidad correspondiente.');
+    if (proof && (!publish || typeof proof !== 'string' || proof.length > 720000 ||
+        !/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+=*$/.test(proof)))
+      return invalid('El comprobante debe ser una foto válida y debe acompañar a una matrícula.');
+    if (publish && (!same || !current.publicLicense || proof || current.licenseStatus === 'rejected')) {
+      Object.assign(update, { publicLicense:number, licenseTrade:trade, licenseProof:proof,
+        licenseStatus:'pending', licenseReviewer:null, licenseCheckedAt:null });
+    } else if (!publish && (!same || body.publishLicense === 'no')) {
+      Object.assign(update, { publicLicense:'', licenseTrade:'', licenseProof:'',
+        licenseStatus:'none', licenseReviewer:null, licenseCheckedAt:null });
+    }
+    if (current && (current.displayName !== update.displayName || current.professionalRegistration !== number ||
+        JSON.stringify(current.trades) !== JSON.stringify(trades))) {
+      update.verificationStatus = 'unverified';
+      update.verifiedAt = null;
+    }
     if (req.file) {
       const uploaded = await cloudinary.uploader.upload(req.file.path, { folder: 'service-providers', transformation: [{ width: 600, height: 600, crop: 'fill', gravity: 'face' }] });
       update.avatar = uploaded.secure_url; update.avatarPublicId = uploaded.public_id;
@@ -51,10 +78,10 @@ exports.upsertMine = async (req, res) => {
     }
     const profile = await ServiceProvider.findOneAndUpdate({ owner: req.user.id }, { $set: update }, { upsert: true, new: true, runValidators: true });
     res.json(profile);
-  } catch (err) { console.error('[services] upsert', err); res.status(500).json({ message: 'No se pudo guardar el perfil' }); }
+  } catch (err) { console.error('[services] upsert', err.name); res.status(500).json({ message: 'No se pudo guardar el perfil' }); }
 };
 
-exports.getMine = async (req, res) => { const p = await ServiceProvider.findOne({ owner: req.user.id }).lean(); res.json(p || null); };
+exports.getMine = async (req, res) => { const p = await ServiceProvider.findOne({ owner: req.user.id }).select('+professionalRegistration').lean(); res.set('Cache-Control','private, no-store').json(p || null); };
 
 exports.deleteMyAvatar = async (req, res) => {
   const p = await ServiceProvider.findOne({ owner: req.user.id });
@@ -141,3 +168,36 @@ exports.rate = async (req, res) => {
   p.rating = stats[0]?.rating || 0; p.totalRatings = stats[0]?.total || 0; p.ratingSum = p.rating * p.totalRatings; await p.save();
   res.json({ rating: p.rating, totalRatings: p.totalRatings });
 };
+
+
+const adminLicense = fn => async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  try {
+    const admin = await User.findById(req.user.id).select('role').lean();
+    if (admin?.role !== 'admin') return res.sendStatus(403);
+    if (req.params.id && !/^[a-f0-9]{24}$/i.test(req.params.id)) return res.sendStatus(400);
+    return await fn(req,res);
+  } catch { return res.sendStatus(500); }
+};
+exports.licenses = adminLicense(async (_,res) => {
+  const profiles = await ServiceProvider.find({licenseStatus:'pending'})
+    .select('displayName publicLicense licenseTrade updatedAt').sort({updatedAt:1}).limit(50).lean();
+  res.json({profiles});
+});
+exports.licenseEvidence = adminLicense(async (req,res) => {
+  const item = await ServiceProvider.findOne({_id:req.params.id,licenseStatus:'pending'})
+    .select('displayName publicLicense licenseTrade updatedAt +licenseProof').lean();
+  if (!item) return res.sendStatus(404);
+  res.json(item);
+});
+exports.checkLicense = adminLicense(async (req,res) => {
+  const {status, updatedAt} = req.body || {};
+  if (!['checked','rejected'].includes(status) || typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt))) return res.sendStatus(400);
+  const result = await ServiceProvider.findOneAndUpdate(
+    {_id:req.params.id,licenseStatus:'pending',updatedAt:new Date(updatedAt)},
+    {$set:{licenseStatus:status,licenseCheckedAt:new Date(),licenseReviewer:req.user.id,
+      ...(status==='rejected' ? {publicLicense:'',licenseTrade:''} : {})},$unset:{licenseProof:1}},
+    {new:true});
+  if (!result) return res.sendStatus(409);
+  res.json({ok:true});
+});
