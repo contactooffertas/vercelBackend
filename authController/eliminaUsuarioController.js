@@ -6,24 +6,11 @@ const { Conversation, Message } = require("../models/chatModel");
 const Report          = require("../models/reportModel");
 const EliminaUsuario  = require("../models/eliminaUsuarioModel");
 const cloudinary      = require("../config/cloudinary");
-const nodemailer      = require("nodemailer");
-
-// ── Mailer ─────────────────────────────────────────────────────────────────────
-function createTransporter() {
-  return nodemailer.createTransporter({
-    host:   process.env.SMTP_HOST   || "smtp.gmail.com",
-    port:   parseInt(process.env.SMTP_PORT || "587"),
-    secure: process.env.SMTP_SECURE === "true",
-    auth: {
-       user: "contacto.offertas@gmail.com",
-       pass: "mure nbuc fqbh iwry",
-    },
-  });
-}
+const sendEmail = require("../utils/sendMail");
 
 async function sendDeletionEmail({ to, name, summary, reason }) {
   try {
-    const transporter = createTransporter();
+
 
     const summaryLines = [];
     if (summary.business)      summaryLines.push(`• Negocio eliminado: <strong>${summary.businessName}</strong>`);
@@ -102,12 +89,7 @@ async function sendDeletionEmail({ to, name, summary, reason }) {
 </body>
 </html>`;
 
-    await transporter.sendMail({
-      from:    `"Ofertas Marketplace" <${process.env.SMTP_USER}>`,
-      to,
-      subject: "Tu cuenta fue eliminada — Ofertas Marketplace",
-      html,
-    });
+    await sendEmail(to, "Tu cuenta fue eliminada — Rosario Market", "Se confirmó la eliminación de tu cuenta de Rosario Market.", html);
 
     return true;
   } catch (err) {
@@ -281,6 +263,8 @@ exports.confirmDeletion = async (req, res) => {
     } catch { /* silencioso */ }
 
     // ── 9. Avatar del user ─────────────────────────────────────────────────
+    const provider = await require("../models/serviceProviderModel").findOneAndDelete({ owner: userId });
+    if (provider?.avatarPublicId) await safeCloudinaryDestroy(provider.avatarPublicId);
     await safeCloudinaryDestroy(user.avatarPublicId);
 
     // ── 10. Eliminar el User ───────────────────────────────────────────────
