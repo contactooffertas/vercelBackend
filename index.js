@@ -89,6 +89,16 @@ app.get('/api/health', async (req, res) => {
   }
 });
 
+// En instancias reutilizadas, esperar la conexión también después de un arranque fallido.
+app.use(['/api/services', '/api/terminos', '/api/elimina-usuario'], async (req, res, next) => {
+  try {
+    await connectDB();
+  } catch {
+    return res.status(503).set('Retry-After', '5').json({message:'Servicio temporalmente no disponible. Intentá nuevamente.'});
+  }
+  next();
+});
+
 app.use('/p', shareRoutes);
 
 // ── Rutas de la API ───────────────────────────────────────────────────────────

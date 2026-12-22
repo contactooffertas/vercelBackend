@@ -20,10 +20,11 @@ const connectDB = async () => {
         return conn;
       })
       .catch((err) => {
-        connectionPromise = null;
+
         console.error("❌ MongoDB conexión:", err.message);
         throw err;
-      });
+      })
+      .finally(() => { connectionPromise = null; });
   }
 
   return connectionPromise;
