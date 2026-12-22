@@ -76,8 +76,28 @@ exports.upsertMine = async (req, res) => {
       update.avatar = uploaded.secure_url; update.avatarPublicId = uploaded.public_id;
       if (current?.avatarPublicId) await cloudinary.uploader.destroy(current.avatarPublicId).catch(() => null);
     }
-    const profile = await ServiceProvider.findOneAndUpdate({ owner: req.user.id }, { $set: update }, { upsert: true, new: true, runValidators: true });
-    res.json(profile);
+    const result = await ServiceProvider.findOneAndUpdate(
+      { owner: req.user.id }, { $set: update },
+      { upsert: true, new: true, runValidators: true, includeResultMetadata: true }
+    );
+    const created = Boolean(result.lastErrorObject?.upserted);
+    let notice = 'skipped';
+    if (created) {
+      notice = 'failed';
+      try {
+        const account = await User.findById(req.user.id).select('email verified').lean();
+        if (account?.verified && account.email && /^[^\s@,;<>]+@[^\s@,;<>]+$/.test(account.email)) {
+          const sendEmail = require('../utils/sendMail');
+          const link = 'https://www.rosariomarket.com.ar/profile?panel=servicios';
+          const subject = 'Rosario Market | Tu perfil profesional se creó correctamente';
+          const body = 'Ya podés administrar tus servicios, actualizar tu información y consultar el estado de tu matrícula desde el panel. El alta del perfil es independiente de la aprobación de las credenciales.';
+          const info = await sendEmail(account.email, subject, body + '\n\nAbrir mi panel: ' + link,
+            '<div style="font:16px/1.6 Arial;color:#18181b;max-width:560px;margin:auto;padding:24px;border-top:5px solid #f97316"><strong>Rosario Market</strong><h2>Tu perfil profesional se creó correctamente</h2><p>' + body + '</p><a style="display:inline-block;background:#18181b;color:white;border-radius:8px;padding:12px 20px" href="' + link + '">Abrir mi panel</a><p>Si no reconocés esta actividad, revisá la seguridad de tu cuenta.</p></div>');
+          if (info?.accepted?.length) notice = 'accepted';
+        }
+      } catch { console.warn('[services] No se pudo enviar el aviso de alta'); }
+    }
+    res.json({ ...result.value.toObject(), profileCreated: created, registrationEmail: notice });
   } catch (err) { console.error('[services] upsert', err.name); res.status(500).json({ message: 'No se pudo guardar el perfil' }); }
 };
 
