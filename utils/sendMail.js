@@ -4,7 +4,7 @@ const nodemailer = require('nodemailer');
 const smtpUser = String(process.env.EMAIL_USER || '').trim();
 const smtpPass = String(process.env.EMAIL_PASS || '').replace(/\s+/g, '').trim();
 
-const sendEmail = async (to, subject, text, html) => {
+const sendEmail = async (to, subject, text, html, unsubscribe) => {
   if (!smtpUser || !smtpPass) {
     throw new Error('SMTP no configurado: faltan EMAIL_USER o EMAIL_PASS');
   }
@@ -29,13 +29,13 @@ const sendEmail = async (to, subject, text, html) => {
     subject,
     text,
     html: html || text,
+    ...(unsubscribe ? {headers:{
+      "List-Unsubscribe": "<"+unsubscribe+">",
+      "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"
+    }} : {}),
   });
 
-  console.log('[mail] enviado', {
-    messageId: info.messageId,
-    accepted: info.accepted,
-    rejected: info.rejected,
-  });
+
 
   return info;
 };

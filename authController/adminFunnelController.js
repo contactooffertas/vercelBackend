@@ -25,7 +25,7 @@ exports.getAdminFunnel = async (req, res) => {
     const since = new Date(Date.now() - days * 86400000);
 
     const events = await TrackingEvent.find({ createdAt: { $gte: since } })
-      .select('anonymous_id user_id session_id event_name properties url user_agent createdAt')
+      .select('business_id anonymous_id user_id session_id event_name properties url user_agent createdAt')
       .sort({ createdAt: -1 })
       .lean();
 
@@ -37,11 +37,11 @@ exports.getAdminFunnel = async (req, res) => {
 
     const uniqueVisitors = new Set(events.map(e => e.anonymous_id).filter(Boolean));
     const uniqueSessions = new Set(events.map(e => e.session_id).filter(Boolean));
-    const registered = new Set(events.map(e => e.user_id).filter(Boolean));
+    const registered = new Set(events.filter(e=>e.properties?.consent==='stats-v1' && e.properties?.signedIn===true).map(e=>e.anonymous_id));
 
     const byEvent = {};
-    const bySource = {};
-    const byLanding = {};
+    const bySource = Object.create(null);
+    const byLanding = Object.create(null);
     const byDay = {};
     const byDevice = { app: 0, mobileWeb: 0, desktop: 0 };
 
@@ -73,7 +73,7 @@ exports.getAdminFunnel = async (req, res) => {
       visitors: uniqueVisitors.size,
       sessions: uniqueSessions.size,
       productViews: byEvent.product_view || 0,
-      whatsappClicks: byEvent.whatsapp_click || 0,
+      whatsappClicks: events.filter(e=>e.event_name==='whatsapp_click'||e.properties?.action==='whatsapp_click').length,
       apkDownloads: byEvent.apk_download || 0,
       apkUpdates: byEvent.apk_update || 0,
       registrations: byEvent.register_success || 0,
@@ -83,7 +83,20 @@ exports.getAdminFunnel = async (req, res) => {
 
     const pct = (a, b) => b > 0 ? Math.round((a / b) * 1000) / 10 : 0;
 
-    res.json({
+    const ReturnMail = require('../models/ReturnMail');
+    const [active, ready, sent, failed, unsubscribed] = await Promise.all([
+      ReturnMail.countDocuments({enabled:true, claimedAt:null}),
+      ReturnMail.countDocuments({enabled:true, claimedAt:null,lastActive:{$lte:new Date(Date.now()-30*86400000)}}),
+      ReturnMail.countDocuments({sentAt:{$gte:since}}),
+      ReturnMail.countDocuments({failedAt:{$gte:since}}),
+      ReturnMail.countDocuments({stoppedAt:{$gte:since}})
+    ]);
+    const opted = events.filter(e => e.properties?.consent === 'stats-v1');
+    const actionCount = action => opted.filter(e=>e.properties.action===action).length;
+    res.set('Cache-Control','private, no-store').json({
+      privacy: {active,ready,sent,failed,unsubscribed, browsers:new Set(opted.map(e=>e.anonymous_id)).size,
+        measured:opted.length, businessEvents:opted.filter(e=>e.business_id!=='global').length,
+        chat:actionCount('chat_click'),whatsapp:actionCount('whatsapp_click'),cart:actionCount('add_to_cart')},
       rangeDays: days,
       funnel: {
         ...funnel,
@@ -98,8 +111,8 @@ exports.getAdminFunnel = async (req, res) => {
       timeline: Object.values(byDay).sort((a,b)=>a.date.localeCompare(b.date)),
       recentLeads: profiles.slice(0,50).map(p => ({
         id: String(p._id),
-        anonymousId: p.anonymous_id,
-        userId: p.user_id || null,
+        anonymousId: "",
+        userId: null,
         score: p.lead_score || 0,
         firstSeen: p.first_seen,
         lastSeen: p.last_seen,

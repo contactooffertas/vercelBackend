@@ -1,130 +1,53 @@
-const crypto = require('crypto');
 const TrackingEvent = require('../models/TrackingEvent');
 const LeadProfile = require('../models/LeadProfile');
-const hashIp = (ip) => crypto.createHash('sha256').update(ip || '0.0.0.0').digest('hex');
+const Business = require('../models/businessModel');
+const oid = v => typeof v === 'string' && /^[a-f0-9]{24}$/i.test(v);
+const validId = v => typeof v === 'string' && /^[a-z0-9_-]{8,80}$/i.test(v);
+const allowed = new Set(TrackingEvent.schema.path('event_name').enumValues);
 
-// POST /api/tracking/event — público
-const trackEvent = async (req, res) => {
+exports.trackEvent = async (req,res) => {
   try {
-    const { business_id, anonymous_id, user_id, session_id, event_name, properties, url } = req.body;
-
-    if (!business_id || !anonymous_id || !event_name) {
-      return res.status(200).json({ ok: false }); // nunca rompas el front
+    const { business_id, anonymous_id, session_id, event_name, properties:p = {}, consent } = req.body || {};
+    if (consent !== 'stats-v1' || !validId(anonymous_id) || !validId(session_id) ||
+      (business_id !== 'global' && !oid(business_id)) || !allowed.has(event_name) || !p)
+      return res.status(400).json({ok:false});
+    const seconds = Math.max(0,Math.min(3600,Math.floor(Number(p.seconds) || 0)));
+    const properties = { consent, seconds, signedIn:p.signedIn===true };
+    if (oid(p.product_id)) properties.product_id = p.product_id;
+    if (['chat_click','whatsapp_click','add_to_cart','favorite','follow','rate','share'].includes(p.action)) properties.action=p.action;
+    if (['google','facebook','instagram','whatsapp','tiktok','youtube','direct','other'].includes(p.source)) properties.source=p.source;
+    const section = ['negocio','servicios','categoria','panel','profile','register','login','productos','buscar'].includes(p.section) ? p.section : '';
+    const user_agent = /RosarioMarketAndroid/i.test(req.headers['user-agent']) ? 'RosarioMarketAndroid' :
+      /Android|iPhone|Mobile/i.test(req.headers['user-agent']) ? 'Mobile' : 'Desktop';
+    const key = { business_id, anonymous_id };
+    const inc = { lead_score: ({product_view:10,product_click:20,lead_conversion:50,whatsapp_click:50})[event_name] || (event_name==='dwell_time' && seconds>30 ? 15 : 0) };
+    if (event_name==='page_leave') inc.total_time_spent=seconds;
+    if (properties.product_id && ['product_view','dwell_time'].includes(event_name)) {
+      const field = event_name==='product_view' ? 'views' : 'seconds';
+      inc['top_products.'+properties.product_id+'.'+field]=field==='views'?1:seconds;
     }
-
-    const ip = req.headers['x-forwarded-for']?.split(',')[0] || req.ip;
-    const userAgent = req.headers['user-agent'] || '';
-    const fingerprint = hashIp(`${ip}-${userAgent}`).slice(0, 32);
-
-    // --- 1. DEDUPLICACIÓN Y MERGE ---
-    let profile = await LeadProfile.findOne({ business_id, anonymous_id });
-
-    if (!profile && user_id) {
-      // Si ya existe un perfil con user_id, es el mismo que volvió logueado
-      profile = await LeadProfile.findOne({ business_id, user_id });
-      if (profile) {
-        // actualizamos el anonymous_id al nuevo para no perder la sesión
-        profile.anonymous_id = anonymous_id;
-      }
-    }
-
-    // Intento de resucitar por fingerprint si borró cookies (últimas 24h)
-    if (!profile) {
-      const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
-      profile = await LeadProfile.findOne({
-        business_id,
-        fingerprint_hash: fingerprint,
-        last_seen: { $gte: yesterday },
-        user_id: null, // solo anonimos
-      });
-      if (profile) {
-        profile.anonymous_id = anonymous_id; // le reasignamos el nuevo anon_id
-      }
-    }
-
-    if (!profile) {
-      profile = await LeadProfile.create({
-        business_id,
-        anonymous_id,
-        user_id: user_id || null,
-        session_id,
-        fingerprint_hash: fingerprint,
-        first_seen: new Date(),
-      });
-    } else {
-      // MERGE: si era anónimo y ahora se logueó
-      if (user_id && !profile.user_id) {
-        profile.user_id = user_id;
-      }
-      profile.last_seen = new Date();
-
-      // --- 2. LEAD SCORING ---
-      if (event_name === 'product_view') profile.lead_score += 10;
-      if (event_name === 'dwell_time' && properties?.seconds > 30) profile.lead_score += 15;
-      if (event_name === 'product_click') profile.lead_score += 20;
-      if (event_name === 'lead_conversion') profile.lead_score += 50;
-
-      // Top productos
-      if (properties?.product_id) {
-        const prodId = properties.product_id;
-        if (!profile.top_products[prodId]) profile.top_products[prodId] = { views: 0, seconds: 0 };
-        if (event_name === 'product_view') profile.top_products[prodId].views += 1;
-        if (event_name === 'dwell_time') profile.top_products[prodId].seconds += properties.seconds || 0;
-        profile.markModified('top_products');
-      }
-
-      await profile.save();
-    }
-
-    // --- 3. GUARDAR EVENTO GLOBAL ---
-    await TrackingEvent.create({
-      business_id,
-      profile_id: profile._id,
-      anonymous_id,
-      user_id: user_id || profile.user_id || null,
-      session_id,
-      event_name,
-      properties,
-      url,
-      ip_hash: hashIp(ip),
-      user_agent: userAgent,
-    });
-
-    return res.status(200).json({ ok: true });
-  } catch (error) {
-    console.error('trackEvent error:', error);
-    return res.status(200).json({ ok: false }); // nunca rompas el front
-  }
+    const profile = await LeadProfile.findOneAndUpdate(key, {
+      $setOnInsert:{first_seen:new Date(),total_sessions:1}, $set:{last_seen:new Date(),session_id}, $inc:inc
+    },{upsert:true,new:true,setDefaultsOnInsert:false}).select('_id');
+    await TrackingEvent.create({...key,profile_id:profile._id,session_id,event_name,properties,
+      user_agent,url:'https://www.rosariomarket.com.ar/'+section});
+    return res.json({ok:true});
+  } catch { return res.status(503).json({ok:false}); }
 };
 
-// GET /api/tracking/leads/:businessId — privado (dueño del negocio)
-const getLeadsByBusiness = async (req, res) => {
+exports.getLeadsByBusiness = async (req,res) => {
   try {
-    const { businessId } = req.params;
-    // acá validas que el que pide sea el dueño del businessId
-
-    const leads = await LeadProfile.find({ business_id: businessId })
-      .sort({ lead_score: -1, last_seen: -1 })
-      .limit(100);
-
-    const topProducts = await TrackingEvent.aggregate([
-      { $match: { business_id: businessId, event_name: 'product_view' } },
-      {
-        $group: {
-          _id: '$properties.product_id',
-          totalViews: { $sum: 1 },
-          totalSeconds: { $sum: '$properties.seconds' },
-        },
-      },
-      { $sort: { totalViews: -1 } },
-      { $limit: 10 },
+    const business_id=req.params.businessId;
+    const owner=req.user?.id || req.user?._id;
+    if (!oid(business_id) || !oid(owner) || !await Business.exists({_id:business_id,owner}))
+      return res.status(403).json({message:'Acceso restringido al titular del negocio.'});
+    const leads=await LeadProfile.find({business_id}).select('_id lead_score last_seen total_time_spent top_products')
+      .sort({lead_score:-1,last_seen:-1}).limit(100).lean();
+    const topProducts=await TrackingEvent.aggregate([
+      {$match:{business_id,event_name:{$in:['product_view','dwell_time']},'properties.product_id':{$type:'string'}}},
+      {$group:{_id:'$properties.product_id',totalViews:{$sum:{$cond:[{$eq:['$event_name','product_view']},1,0]}},
+        totalSeconds:{$sum:'$properties.seconds'}}},{$sort:{totalViews:-1}},{$limit:10}
     ]);
-
-    return res.json({ leads, topProducts });
-  } catch (error) {
-    console.error('getLeadsByBusiness error:', error);
-    return res.status(500).json({ message: 'Error interno del servidor.' });
-  }
+    return res.set('Cache-Control','private, no-store').json({leads,topProducts});
+  } catch { return res.status(500).json({message:'No se pudo consultar el informe.'}); }
 };
-
-module.exports = { trackEvent, getLeadsByBusiness };

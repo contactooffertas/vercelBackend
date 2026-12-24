@@ -290,6 +290,7 @@ exports.confirmDeletion = async (req, res) => {
     await safeCloudinaryDestroy(user.avatarPublicId);
 
     // ── 10. Eliminar el User ───────────────────────────────────────────────
+    await require('../models/ReturnMail').deleteOne({_id:user._id});
     await User.findByIdAndDelete(userId);
 
     // ── 11. Actualizar registro de eliminación ─────────────────────────────

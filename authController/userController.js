@@ -54,6 +54,12 @@ exports.getProfile = async (req, res) => {
 exports.updateProfile = async (req, res) => {
   try {
     const { name, email } = req.body;
+    if (email !== undefined) {
+      if(typeof email !== 'string')return res.status(400).json({message:'Correo inválido'});
+      const current = await User.findById(req.user.id).select('email').lean();
+      if(current && current.email !== email)
+        await require('../models/ReturnMail').updateOne({_id:current._id},{$set:{enabled:false,stoppedAt:new Date()},$unset:{challenge:1}});
+    }
     const user = await User.findByIdAndUpdate(
       req.user.id,
       { name, email },

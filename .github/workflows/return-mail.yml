@@ -1,0 +1,27 @@
+name: Invitaciones de regreso
+on:
+  schedule:
+    - cron: '17 15 * * *'
+  workflow_dispatch:
+permissions:
+  id-token: write
+concurrency: return-mail
+jobs:
+  process:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Procesar solo solicitudes confirmadas con 30 días de inactividad
+        shell: bash
+        run: |
+          set -euo pipefail
+          endpoint='https://new-backend-lovat.vercel.app/api/return-mail/run'
+          token=$(curl -fsSG --data-urlencode "audience=$endpoint" -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er .value)
+          echo "::add-mask::$token"
+          for n in {1..4}; do
+            result=$(curl -fsS --max-time 58 -X POST -H "Authorization: Bearer $token" "$endpoint")
+            jq -e '{accepted,failed,processed}' <<< "$result"
+            jq -e '.failed == 0' <<< "$result" >/dev/null
+            if jq -e '.processed < 5' <<< "$result" >/dev/null; then break; fi
+          done
