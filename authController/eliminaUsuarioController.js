@@ -191,6 +191,38 @@ exports.confirmDeletion = async (req, res) => {
 
     // ── 1. Eliminar negocio y sus productos ────────────────────────────────
     const business = await Business.findOne({ owner: userId });
+    // Solo en la baja de cuenta confirmada. Cada pedido conserva su propia
+    // referencia no vinculada a un usuario real para mantener el ticket ajeno.
+    const Order = require("../models/orderModel");
+    const { ObjectId } = require("mongoose").Types;
+    const owned = [{ user: user._id }];
+    if (business) owned.push({ businessId: business._id });
+    const rows = Order.find({ $or: owned }).select("_id user businessId").lean().cursor();
+    for await (const row of rows) {
+      const fields = {};
+      if (String(row.user) === String(user._id)) {
+        fields.user = new ObjectId();
+        
+      }
+      if (business && String(row.businessId) === String(business._id)) {
+        fields.businessId = new ObjectId();
+        fields.businessName = "Negocio dado de baja";
+        fields.businessPhone = "";
+        
+      }
+      await Order.updateOne({ _id: row._id }, {
+        $set: fields,
+        $pull: { hiddenPurchases: user._id, hiddenSales: user._id }
+      });
+      summary.orders++;
+    }
+    await Order.updateMany({ "payment.confirmedBy": user._id }, { $unset: { "payment.confirmedBy": 1 } });
+    await Order.updateMany({ deliveryReviewRequestedBy: user._id },
+      { $unset: { deliveryReviewRequestedBy: 1, deliveryReviewReason: 1 } });
+    const activity = [{ user_id: String(user._id) }];
+    if (business) activity.push({ business_id: String(business._id) });
+    await require("../models/TrackingEvent").deleteMany({ $or: activity });
+    await require("../models/LeadProfile").deleteMany({ $or: activity });
     if (business) {
       summary.business     = true;
       summary.businessName = business.name;
@@ -231,15 +263,6 @@ exports.confirmDeletion = async (req, res) => {
       $or: [{ reportedBy: userId }, { targetId: userId }],
     });
     summary.reports = deletedReports.deletedCount;
-
-    // ── 5. Intentar eliminar órdenes (si existe el modelo) ────────────────
-    try {
-      const Order = require("../models/orderModel");
-      const deletedOrders = await Order.deleteMany({
-        $or: [{ buyer: userId }, { seller: userId }],
-      });
-      summary.orders = deletedOrders.deletedCount;
-    } catch { /* el modelo puede no existir */ }
 
     // ── 6. Carrito ─────────────────────────────────────────────────────────
     try {
