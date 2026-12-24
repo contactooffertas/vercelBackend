@@ -45,8 +45,7 @@ async function sendDeletionEmail({ to, name, summary, reason }) {
           <td style="padding:36px 40px;">
             <p style="color:#d1d5db;font-size:16px;margin:0 0 8px;">Hola, <strong style="color:#f9fafb;">${name}</strong></p>
             <p style="color:#9ca3af;font-size:14px;line-height:1.7;margin:0 0 28px;">
-              Tu cuenta en <strong style="color:#f97316;">Ofertas Marketplace</strong> y todos los datos asociados 
-              han sido eliminados permanentemente de nuestros servidores.
+              Tu cuenta en <strong style="color:#f97316;">Rosario Market</strong> fue eliminada. Conservamos un registro de la baja para auditoría sin fecha de borrado programada. Consultá la <a href="https://www.rosariomarket.com.ar/privacidad" style="color:#f97316;">Política de privacidad</a> para conocer los detalles.
             </p>
 
             ${reason ? `
@@ -77,7 +76,7 @@ async function sendDeletionEmail({ to, name, summary, reason }) {
           <td style="padding:0 40px 36px;">
             <hr style="border:none;border-top:1px solid #2a2a2a;margin-bottom:24px;">
             <p style="color:#6b7280;font-size:12px;text-align:center;margin:0;">
-              © ${new Date().getFullYear()} Ofertas Marketplace · Este mensaje fue generado automáticamente.<br>
+              © ${new Date().getFullYear()} Rosario Market · Este mensaje fue generado automáticamente.<br>
               No respondas a este correo.
             </p>
           </td>

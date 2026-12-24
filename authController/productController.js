@@ -837,7 +837,7 @@ exports.getProductShareCard = async (req, res) => {
       : `${product.name} · ${priceText}`;
     const description = product.description
       ? product.description.slice(0, 160)
-      : `Descubrí "${product.name}" en ${business?.name || "Offertas"}${business?.city ? ` · ${business.city}` : ""}. ¡Aprovechá esta oferta!`;
+      : `Descubrí "${product.name}" en ${business?.name || "Rosario Market"}${business?.city ? ` · ${business.city}` : ""}. ¡Aprovechá esta oferta!`;
     const image = product.image || "https://via.placeholder.com/600x400?text=Producto";
     const shareUrl = `${BACKEND_URL}/p/${product._id}${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`;
 
@@ -856,7 +856,7 @@ exports.getProductShareCard = async (req, res) => {
 <meta property="og:image:width" content="600" />
 <meta property="og:image:height" content="400" />
 <meta property="og:url" content="${escapeHtml(shareUrl)}" />
-<meta property="og:site_name" content="Offertas" />
+<meta property="og:site_name" content="Rosario Market" />
 <meta property="product:price:amount" content="${effectivePrice}" />
 <meta property="product:price:currency" content="ARS" />
 

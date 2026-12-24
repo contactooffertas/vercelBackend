@@ -75,7 +75,7 @@ app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
 // ── Health check ──────────────────────────────────────────────────────────────
 app.get('/', (req, res) => {
-  res.status(200).json({ status: 'ok', message: 'Deploy hecho Offertas conectado (Vercel)' });
+  res.status(200).json({ status: 'ok', message: 'Servidor de Rosario Market conectado' });
 });
 
 // Health real para que el frontend pueda distinguir una API disponible de
