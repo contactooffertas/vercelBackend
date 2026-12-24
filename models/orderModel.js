@@ -6,6 +6,8 @@ const orderItemSchema = new mongoose.Schema({
   quantity: Number,
 });
 const orderSchema = new mongoose.Schema({
+  hiddenPurchases: { type: [mongoose.Schema.Types.ObjectId], default: undefined },
+  hiddenSales: { type: [mongoose.Schema.Types.ObjectId], default: undefined },
   user:   { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
   items:  [orderItemSchema],
   total:  { type: Number, required: true },

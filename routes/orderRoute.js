@@ -63,7 +63,7 @@ router.post("/", auth, async (req, res) => {
 // ─── GET /api/orders/my ───────────────────────────────────────────────────
 router.get("/my", auth, async (req, res) => {
   try {
-    const orders = await Order.find({ user: req.user.id })
+    const orders = await Order.find({ user: req.user.id, hiddenPurchases: { $ne: req.user.id } })
       .sort({ createdAt: -1 })
       .lean();
 
@@ -111,18 +111,17 @@ router.get("/seller", auth, async (req, res) => {
 
     let orders = [];
     if (business) {
-      orders = await Order.find({
+      orders = await Order.find({ hiddenSales: { $ne: req.user.id },
         $or: [
-          { businessId: null, businessName: business.name },
           { businessId: business._id },
-          { "items.product": { $in: myProductIds } },
+          { businessId: null, "items.product": { $in: myProductIds } },
         ],
       })
         .populate("user", "name email avatar buyerRating buyerTotalRatings")
         .sort({ createdAt: -1 })
         .lean();
     } else {
-      orders = await Order.find({ "items.product": { $in: myProductIds } })
+      orders = await Order.find({ hiddenSales: { $ne: req.user.id }, "items.product": { $in: myProductIds } })
         .populate("user", "name email avatar buyerRating buyerTotalRatings")
         .sort({ createdAt: -1 })
         .lean();
@@ -454,7 +453,7 @@ router.patch("/seller/read", auth, async (req, res) => {
     const business = await Business.findOne({ owner: req.user.id }).select("_id name").lean();
     if (!business) return res.json({ success: true, modifiedCount: 0 });
     const result = await Order.updateMany(
-      { $or: [{ businessId: business._id }, { businessName: business.name }], sellerSeenAt: null },
+      { $or: [{ businessId: business._id }, { businessId: null, "items.product": { $in: await Product().find({businessId: business._id}).distinct("_id") } }], hiddenSales: { $ne: req.user.id }, sellerSeenAt: null },
       { $set: { sellerSeenAt: new Date() } }
     );
     res.json({ success: true, modifiedCount: result.modifiedCount || 0 });
@@ -467,7 +466,7 @@ router.patch("/seller/read", auth, async (req, res) => {
 router.patch("/my/read", auth, async (req, res) => {
   try {
     const result = await Order.updateMany(
-      { user: req.user.id, status: { $in: ["confirmed", "shipped", "delivered", "returned"] }, buyerStatusSeenAt: null },
+      { user: req.user.id, hiddenPurchases: { $ne: req.user.id }, status: { $in: ["confirmed", "shipped", "delivered", "returned"] }, buyerStatusSeenAt: null },
       { $set: { buyerStatusSeenAt: new Date() } }
     );
     res.json({ success: true, modifiedCount: result.modifiedCount || 0 });
@@ -584,28 +583,31 @@ router.patch("/:id/request-delivery-review", auth, async (req, res) => {
 // ─── DELETE /api/orders/:id ───────────────────────────────────────────────
 router.delete("/:id", auth, async (req, res) => {
   try {
-    const Prod  = Product();
-    const order = await Order.findById(req.params.id);
-    if (!order) return res.status(404).json({ message: "Orden no encontrada" });
-
-    if (!["delivered", "returned"].includes(order.status))
-      return res.status(400).json({ message: "Solo podés borrar órdenes finalizadas" });
-
-    const business     = await Business.findOne({ owner: req.user.id }).lean();
-    const myProducts   = business ? await Prod.find({ businessId: business._id }).select("_id").lean() : [];
-    const myProductIds = myProducts.map(p => p._id.toString());
-
-    const isBuyer  = order.user.toString() === req.user.id;
-    const isSeller = order.items.some(i => myProductIds.includes(i.product?.toString()));
-
-    if (!isBuyer && !isSeller)
-      return res.status(403).json({ message: "No autorizado" });
-
-    await Order.findByIdAndDelete(req.params.id);
-    res.json({ message: "Orden eliminada del historial" });
-  } catch (err) {
-    console.error("Error /delete order:", err);
-    res.status(500).json({ message: "Error al eliminar la orden" });
+    const uid = String(req.user.id || req.user._id);
+    const side = req.query.side;
+    if (!/^[a-f0-9]{24}$/i.test(req.params.id) || (side !== undefined && !["buyer","seller"].includes(side)))
+      return res.status(400).json({ message: "Pedido inválido." });
+    const order = await Order.findById(req.params.id).lean();
+    if (!order) return res.status(404).json({ message: "Pedido no encontrado." });
+    const purchase = side === "buyer" || (side === undefined && String(order.user) === uid);
+    let allowed = String(order.user) === uid;
+    if (!purchase) {
+      const business = await Business.findOne({ owner: uid }).select("_id").lean();
+      allowed = Boolean(business && (order.businessId
+        ? String(order.businessId) === String(business._id)
+        : await Product().exists({ businessId: business._id, _id: { $in: order.items.map(item => item.product).filter(Boolean) } })));
+    }
+    if (!allowed) return res.status(403).json({ message: "No tenés acceso a este pedido." });
+    const field = purchase ? "hiddenPurchases" : "hiddenSales";
+    const result = await Order.updateOne({
+      _id: order._id, status: { $in: ["delivered", "returned"] },
+      "payment.refundStatus": { $ne: "requested" },
+      "payment.status": { $nin: ["pending", "verifying"] }
+    }, { $addToSet: { [field]: uid } });
+    if (!result.matchedCount) return res.status(409).json({ message: "Esperá a que finalicen el pedido y cualquier pago o reintegro pendiente." });
+    return res.json({ message: "Se quitó el pedido de tu historial." });
+  } catch {
+    return res.status(500).json({ message: "No se pudo actualizar el historial." });
   }
 });
 
