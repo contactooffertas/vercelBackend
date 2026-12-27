@@ -495,7 +495,7 @@ router.patch("/seller/read", auth, async (req, res) => {
 router.patch("/my/read", auth, async (req, res) => {
   try {
     const result = await Order.updateMany(
-      { user: req.user.id, hiddenPurchases: { $ne: req.user.id }, status: { $in: ["confirmed", "shipped", "delivered", "returned"] }, buyerStatusSeenAt: null },
+      { user: req.user.id, hiddenPurchases: { $ne: req.user.id },  $or: [{ status: { $in: ["confirmed", "shipped", "delivered", "returned"] } }, { "payment.status": "rejected" }], buyerStatusSeenAt: null },
       { $set: { buyerStatusSeenAt: new Date() } }
     );
     res.json({ success: true, modifiedCount: result.modifiedCount || 0 });
