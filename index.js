@@ -51,6 +51,7 @@ const ALLOWED_ORIGINS = [
 ];
 
 app.disable('x-powered-by');
+app.get('/.well-known/assetlinks.json', (_req, res) => res.set('Cache-Control','public, max-age=300').json([{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"android_app","package_name":"com.rosariomarket.app","sha256_cert_fingerprints":["6E:D6:4C:1A:A0:F8:8E:4F:09:5C:B1:3A:8B:A4:D1:5C:6A:89:EC:99:06:97:6E:CC:DC:40:53:B8:1B:8A:AB:9B"]}}]));
 app.use(cors({
   origin: (origin, callback) => {
     if (
