@@ -102,6 +102,7 @@ router.patch('/orders/:id/complete-delivery', async (req, res) => {
 
 // ── DASHBOARD ────────────────────────────────────────────────────────────────
 router.get("/stats", getDashboardStats);
+router.get("/product-ranking",require('../routes/productInterest').ranking);
 router.get("/cookie-report", require("../authController/cookieReport").report);
 router.get("/funnel", getAdminFunnel);
 router.delete("/funnel", clearAdminFunnel);

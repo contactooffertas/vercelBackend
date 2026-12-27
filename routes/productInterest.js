@@ -32,10 +32,10 @@ async function ranking(){
   }
   return result.slice(0,5);
 }
-router.get('/popular',async(req,res)=>{
-  try{res.set('Cache-Control','public, s-maxage=300, stale-while-revalidate=120').json(await ranking())}
+router.ranking=async(req,res)=>{
+  try{res.set('Cache-Control','private,no-store').json(await ranking())}
   catch{res.sendStatus(503)}
-});
+};
 router.use((req,res,next)=>{res.set('Cache-Control','private,no-store');next()});
 router.post('/run',async(req,res)=>{
   if(!await require('../utils/interestJob')(req.headers.authorization))return res.sendStatus(403);
@@ -43,6 +43,7 @@ router.post('/run',async(req,res)=>{
   const filter={enabled:true,due:{$lte:now,$gte:new Date(+now-DAY)},$or:[{last:{$exists:false}},{last:{$lte:new Date(+now-7*DAY)}}]};
   let accepted=0,skipped=0;
   try{
+    await db().updateMany({'recent.at':{$lt:new Date(+now-30*DAY)}},{$pull:{recent:{at:{$lt:new Date(+now-30*DAY)}}}});
     await db().updateMany({due:{$lt:new Date(+now-DAY)}},{$unset:{due:1,pending:1}});
     await db().updateMany({started:{$lt:new Date(+now-3600000)}},{$unset:{started:1,view:1}});
     for(const row of await db().find(filter).sort({due:1}).limit(8).toArray()){
@@ -69,6 +70,41 @@ router.use(async(req,res,next)=>{
   try{
     if(!idOK(req.user.id)||!await User.exists({_id:req.user.id}))return res.sendStatus(401);
     next();
+  }catch{res.sendStatus(503)}
+});
+router.get('/mine',async(req,res)=>{
+  try{
+    const user=req.user.id;
+    const row=await db().findOne({_id:user,personal:true});
+    if(!row)return res.json({personal:false,items:[]});
+    const recent=(row.recent||[]).filter(x=>+x.at>Date.now()-30*DAY);
+    const ids=[...new Set(recent.map(x=>x.id))];
+    const orders=await Order.distinct('items.product',{user,'items.product':{$in:ids}});
+    const omit=new Set(orders.map(String));
+    const items=await Product.find({...valid,_id:{$in:ids.filter(id=>!omit.has(id))}})
+      .select('name price image businessId user').populate('businessId','name owner blocked').lean();
+    const list=items.filter(p=>p.businessId&&!p.businessId.blocked&&String(p.businessId.owner)!==user&&String(p.user)!==user)
+      .map(p=>{const hits=recent.filter(x=>x.id===String(p._id));
+        return {_id:p._id,name:p.name,price:p.price,image:p.image,business:{_id:p.businessId._id,name:p.businessId.name},visits:hits.length,at:hits[0].at};
+      }).sort((a,b)=>b.visits-a.visits||b.at-a.at).slice(0,5);
+    res.json({personal:true,items:list});
+  }catch{res.sendStatus(503)}
+});
+router.put('/mine',async(req,res)=>{
+  const personal=req.body?.personal;
+  if(typeof personal!=='boolean')return res.sendStatus(400);
+  try{
+    await db().updateOne({_id:req.user.id},personal?{$set:{personal:true}}:{$set:{personal:false},$unset:{recent:1}},{upsert:true});
+    res.json({personal});
+  }catch{res.sendStatus(503)}
+});
+router.post('/view',async(req,res)=>{
+  const id=req.body?.product;
+  if(!idOK(id))return res.sendStatus(400);
+  try{
+    await db().updateOne({_id:req.user.id,personal:true,recent:{$not:{$elemMatch:{id,at:{$gt:new Date(Date.now()-300000)}}}}},
+      {$push:{recent:{$each:[{id,at:new Date()}],$position:0,$slice:50}}});
+    res.sendStatus(204);
   }catch{res.sendStatus(503)}
 });
 router.get('/',async(req,res)=>{
