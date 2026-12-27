@@ -8,6 +8,12 @@ const AffiliateOffer = require("../models/AffiliateOffer");
 const AffiliateOfferApplication = require("../models/AffiliateOfferApplication");
 const AffiliateSale = require("../models/AffiliateSale");
 
+router.use((_req,res,next)=>{
+  res.set("Cache-Control","private, no-store, max-age=0");
+  res.vary("Authorization");
+  next();
+});
+
 const PRODUCT_POPULATE = {
   path: "items.product",
   select: "name price originalPrice discount image stock businessId flashOffer",
@@ -175,35 +181,33 @@ router.put("/update", auth, async (req, res) => {
 
 // ─── DELETE /api/cart/remove/:productId ──────────────────────────────────
 router.delete("/remove/:productId", auth, async (req, res) => {
+  const user = req.user?.id;
+  if (!user) return res.sendStatus(401);
+  const product = req.params.productId;
+  if (!/^[a-f0-9]{24}$/i.test(product)) return res.status(400).json({message:"Producto inválido"});
   try {
-    const cart = await Cart.findOne({ user: req.user.id });
-    if (!cart) return res.status(404).json({ message: "Carrito no encontrado" });
-
-    cart.items = cart.items.filter(i => i.product.toString() !== req.params.productId);
-    cart.updatedAt = new Date();
-    await cart.save();
-    await cart.populate(PRODUCT_POPULATE);
-
-    res.json({ items: formatItems(cart.items) });
-  } catch (err) {
-    res.status(500).json({ message: "Error al eliminar del carrito" });
+    // Eliminar en la base sin reescribir los demás artículos desde una copia vieja.
+    await Cart.updateMany({user, "items.product":product}, {
+      $pull:{items:{product}}, $inc:{__v:1}, $set:{updatedAt:new Date()}
+    });
+    const cart = await Cart.findOne({user}).populate(PRODUCT_POPULATE);
+    res.json({items:formatItems(cart?.items || [])});
+  } catch {
+    res.status(500).json({message:"No se pudo quitar el producto."});
   }
 });
 
-// ─── DELETE /api/cart/clear ───────────────────────────────────────────────
 router.delete("/clear", auth, async (req, res) => {
+  const user = req.user?.id;
+  if (!user) return res.sendStatus(401);
   try {
-    await Cart.findOneAndUpdate(
-      { user: req.user.id },
-      { items: [], updatedAt: new Date() }
-    );
-    res.json({ items: [] });
-  } catch (err) {
-    res.status(500).json({ message: "Error al vaciar el carrito" });
+    await Cart.updateMany({user}, {$set:{items:[],updatedAt:new Date()},$inc:{__v:1}});
+    res.json({items:[]});
+  } catch {
+    res.status(500).json({message:"No se pudo vaciar el carrito."});
   }
 });
 
-// ─── POST /api/cart/checkout ──────────────────────────────────────────────
 router.post("/checkout", auth, async (req, res) => {
   try {
     const Order = require("../models/orderModel");
