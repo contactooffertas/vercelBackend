@@ -357,7 +357,7 @@ router.post("/checkout", auth, async (req, res) => {
     cart.items = [];
     cart.updatedAt = new Date();
     await cart.save();
-
+    await Promise.allSettled(orders.map(order=>require('../utils/orderNotice')(order,'created')));
     res.json({
       success: true,
       orders: orders.map(o => ({ orderId: o._id, total: o.total, businessName: o.businessName })),

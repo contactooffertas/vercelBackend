@@ -1,3 +1,4 @@
+const notifyOrder = require('../utils/orderNotice');
 const express  = require("express");
 const router   = express.Router();
 const auth     = require("../middleware/authMiddleware");
@@ -44,6 +45,7 @@ router.post("/", auth, async (req, res) => {
       status:        "pending",
     });
 
+    await notifyOrder(order,"created");
     // ── PASO 3: Notificar al vendedor via socket ──────────────────────────
     const io = req.app.get("io");
     if (io && businessId) {
@@ -287,9 +289,12 @@ router.patch("/:id/payment/returned", auth, async (req, res) => {
       return res.json({ message: "El pago ya está confirmado.", payment: order.payment });
     }
 
+    if(order.payment.status==="verifying") return res.json({payment:order.payment});
     order.payment.status = "verifying";
     order.payment.returnedAt = new Date();
+    order.sellerSeenAt = null;
     await order.save();
+    await notifyOrder(order,"verifying");
 
     const business = await Business.findById(order.businessId).select("owner").lean();
     const io = req.app.get("io");
@@ -324,7 +329,9 @@ router.patch("/:id/payment/confirm", auth, async (req, res) => {
     order.payment.confirmedAt = new Date();
     order.payment.confirmedBy = req.user.id;
     if (order.status === "pending") order.status = "confirmed";
+    order.buyerStatusSeenAt = null;
     await order.save();
+    await notifyOrder(order,"paid");
 
     const io = req.app.get("io");
     if (io) io.to(`user_${order.user}`).emit("paymentConfirmed", { orderId: order._id });
@@ -350,7 +357,9 @@ router.patch("/:id/payment/reject", auth, async (req, res) => {
     }
 
     order.payment.status = "rejected";
+    order.buyerStatusSeenAt = null;
     await order.save();
+    await notifyOrder(order,"rejected");
 
     res.json({ message: "Pago marcado como no acreditado.", order });
   } catch (err) {
@@ -371,7 +380,9 @@ router.patch("/:id/payment/refund-request", auth, async (req, res) => {
 
     order.payment.refundStatus = "requested";
     order.payment.refundRequestedAt = new Date();
+    order.sellerSeenAt = null;
     await order.save();
+    await notifyOrder(order,"refund");
 
     res.json({
       message: "Solicitud registrada. La devolución monetaria se procesa en el mismo proveedor de pago.",
@@ -395,7 +406,9 @@ router.patch("/:id/payment/refunded", auth, async (req, res) => {
     order.payment.status = "refunded";
     order.payment.refundStatus = "refunded";
     order.payment.refundedAt = new Date();
+    order.buyerStatusSeenAt = null;
     await order.save();
+    await notifyOrder(order,"refunded");
 
     res.json({
       message: "Devolución marcada como realizada. El reintegro debe haberse ejecutado en el proveedor.",
@@ -408,6 +421,21 @@ router.patch("/:id/payment/refunded", auth, async (req, res) => {
 
 // ─── PATCH /api/orders/:id/ship ───────────────────────────────────────────
 // Stock no se toca — ya fue descontado al crear la orden.
+router.patch("/:id/accept", auth, async (req,res)=>{
+  try{
+    const business=await Business.findOne({owner:req.user.id}).select("_id").lean();
+    if(!business)return res.sendStatus(403);
+    const order=await Order.findOneAndUpdate(
+      {_id:req.params.id,businessId:business._id,status:"pending"},
+      {$set:{status:"confirmed",buyerStatusSeenAt:null,sellerSeenAt:new Date()}},
+      {new:true}
+    );
+    if(!order)return res.status(409).json({message:"El pedido ya cambió o no pertenece a tu negocio."});
+    const pushAccepted=await notifyOrder(order,"accepted");
+    res.json({order,pushAccepted});
+  }catch{res.status(500).json({message:"No se pudo aceptar el pedido."})}
+});
+
 router.patch("/:id/ship", auth, async (req, res) => {
   try {
     const order = await Order.findById(req.params.id);
@@ -436,11 +464,12 @@ router.patch("/:id/ship", auth, async (req, res) => {
     order.shippedAt = new Date();
     order.buyerStatusSeenAt = null;
     await order.save();
+    const pushAccepted = await notifyOrder(order,"shipped");
 
     const io = req.app.get("io");
     if (io) io.to(`user_${order.user}`).emit("orderShipped", { orderId: order._id });
 
-    res.json({ message: "Pedido marcado como enviado", order });
+    res.json({ message: "Pedido marcado como enviado", pushAccepted, order });
   } catch (err) {
     console.error("Error /ship:", err);
     res.status(500).json({ message: "Error al despachar pedido" });
@@ -494,6 +523,7 @@ router.patch("/:id/keep", auth, async (req, res) => {
     order.deliveryReviewRequestedAt = null;
     order.sellerSeenAt = null;
     await order.save();
+    await notifyOrder(order,"delivered");
 
     // ── Notificar al vendedor que el pedido fue recibido ──────────────────
     const io = req.app.get("io");
@@ -525,7 +555,9 @@ router.patch("/:id/return", auth, async (req, res) => {
     if (order.status !== "shipped")
       return res.status(400).json({ message: "Solo podés devolver un pedido despachado." });
     order.status = "returned";
+    order.sellerSeenAt = null;
     await order.save();
+
 
     for (const item of order.items) {
       if (item.product) {
@@ -533,6 +565,7 @@ router.patch("/:id/return", auth, async (req, res) => {
       }
     }
 
+    await notifyOrder(order,"returned");
     res.json({ message: "Devolución procesada y stock restituido", order });
   } catch (err) {
     console.error("Error /return:", err);
@@ -567,7 +600,7 @@ router.patch("/:id/request-delivery-review", auth, async (req, res) => {
           await require('./pushRoute').notifyUsers([recipient], {
             title: 'Revisar entrega de un pedido',
             body: isBuyer ? 'El comprador indicó que todavía no recibió el pedido.' : 'Confirmá si recibiste el pedido. Tu respuesta permite cerrar la venta.',
-            url: isBuyer ? '/ordenes' : '/panel', type: 'order', tag: `delivery-review-${order._id}`,
+            url: isBuyer ? '/ordenes' : '/panel?tab=purchases', type: 'order', tag: `delivery-review-${order._id}`,
           });
         } catch (notificationError) {
           console.error('No se pudo avisar la revisión de entrega:', notificationError);

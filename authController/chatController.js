@@ -279,12 +279,14 @@ exports.sendMessage = async (req, res) => {
     // Each recipient gets their real total of unread chat messages. Android
     // uses this value for the launcher badge (1, 2, 3...) just like a messenger.
     await Promise.allSettled(recipients.map(async recipientId => {
-      const badgeCount = await Message.countDocuments({
+      const badgeCount = await Conversation.distinct('_id',{participants:recipientId,deletedBy:{$ne:recipientId}})
+        .then(ids=>Message.countDocuments({
+        conversation: {$in:ids},
         sender: { $ne: recipientId },
         readBy: { $nin: [recipientId] },
         deletedBy: { $nin: [recipientId] },
         $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],
-      });
+      })).catch(()=>1);
       return notifyUsers([recipientId], {
         title: conv.kind === 'group' ? `${conv.name || 'Grupo'} · ${populated.sender?.name || 'Mensaje'}` : `Mensaje de ${populated.sender?.name || 'Rosario Market'}`,
         body: populated.text || 'Te enviaron una imagen',
