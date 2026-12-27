@@ -9,4 +9,5 @@ router.post('/event', trackEvent);
 // Privado: solo el dueño del negocio
 router.get('/leads/:businessId', protect, getLeadsByBusiness);
 
+router.use('/interest',require('./productInterest'));
 module.exports = router;

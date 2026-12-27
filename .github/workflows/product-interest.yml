@@ -1,0 +1,22 @@
+name: Recordatorios de producto
+on:
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+permissions:
+  id-token: write
+concurrency: product-interest
+jobs:
+  process:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Procesar intereses autorizados después de 24 horas
+        shell: bash
+        run: |
+          set -euo pipefail
+          endpoint='https://new-backend-lovat.vercel.app/api/tracking/interest/run'
+          token=$(curl -fsSG --data-urlencode "audience=$endpoint" -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er .value)
+          echo "::add-mask::$token"
+          curl -fsS --max-time 55 -X POST -H "Authorization: Bearer $token" "$endpoint" | jq -e '{accepted,skipped}'

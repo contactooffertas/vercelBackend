@@ -290,6 +290,7 @@ exports.confirmDeletion = async (req, res) => {
     await safeCloudinaryDestroy(user.avatarPublicId);
 
     // ── 10. Eliminar el User ───────────────────────────────────────────────
+    await require('mongoose').connection.db.collection('product_interest').deleteOne({_id:String(user._id)});
     await require('../models/ReturnMail').deleteOne({_id:user._id});
     await User.findByIdAndDelete(userId);
 
