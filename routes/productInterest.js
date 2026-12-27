@@ -108,7 +108,10 @@ router.post('/view',async(req,res)=>{
   }catch{res.sendStatus(503)}
 });
 router.get('/',async(req,res)=>{
-  try{res.json({enabled:!!await db().findOne({_id:req.user.id,enabled:true},{projection:{_id:1}})})}
+  try{
+    const row=await db().findOne({_id:req.user.id},{projection:{enabled:1,personal:1,bundle:1}});
+    res.json({enabled:!!row?.enabled,personal:!!row?.personal,bundle:row?.bundle??null});
+  }
   catch{res.sendStatus(503)}
 });
 router.put('/',async(req,res)=>{
@@ -116,8 +119,16 @@ router.put('/',async(req,res)=>{
   if(typeof enabled!=='boolean')return res.sendStatus(400);
   try{
     const change={$set:{enabled,changed:new Date()}};
+    if(req.body.bundle==='products-v1'){
+      change.$set.bundle=enabled;
+      change.$set.personal=enabled;
+    }
     if(!enabled)change.$unset={pending:1,due:1,view:1,started:1};
+    if(req.body.bundle==='products-v1'&&!enabled)change.$unset.recent=1;
     await db().updateOne({_id:req.user.id},change,{upsert:true});
+    if(req.body.bundle==='products-v1'){
+      await User.updateOne({_id:req.user.id},{$set:{notificationsEnabled:enabled,pushEnabled:enabled}});
+    }
     res.json({enabled});
   }catch{res.sendStatus(503)}
 });

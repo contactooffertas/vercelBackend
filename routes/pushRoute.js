@@ -123,7 +123,7 @@ router.post('/fcm/register', auth, async (req, res) => {
   const token = String(req.body.token || '').trim();
   if (token.length < 80) return res.status(400).json({ message: 'Token FCM inválido' });
   await FcmDevice.findOneAndUpdate({ token }, { user: req.user.id, platform: 'android', active: true, lastSeenAt: new Date() }, { upsert: true, new: true });
-  await User.findByIdAndUpdate(req.user.id, { notificationsEnabled: true, pushEnabled: true });
+  // FCM registra el dispositivo. Solo el usuario cambia sus preferencias.
   res.json({ ok: true });
 });
 
@@ -173,7 +173,7 @@ async function notifyBusinessFollowers({
 
     if (!followers.length) return;
 
-    const followerIds = followers.map((f) => f._id);
+    const followerIds = await optedRecipients(followers.map(f=>String(f._id)));
 
     // Buscar todas las suscripciones push de esos usuarios
     const subs = await PushSub.find({ user: { $in: followerIds } }).lean();
@@ -213,8 +213,14 @@ async function notifyBusinessFollowers({
   }
 }
 
+async function optedRecipients(ids) {
+  const disabled=await require('mongoose').connection.db.collection('product_interest')
+    .find({_id:{$in:ids},bundle:false},{projection:{_id:1}}).toArray();
+  const skip=new Set(disabled.map(x=>x._id));
+  return ids.filter(id=>!skip.has(id));
+}
 async function notifyUsers(userIds, data) {
-  const ids = [...new Set((userIds || []).map(String).filter(Boolean))];
+  const ids = await optedRecipients([...new Set((userIds || []).map(String).filter(Boolean))]);
   if (!ids.length) return { webDelivered: 0, fcmDelivered: 0, totalDelivered: 0 };
   const subs = await PushSub.find({ user: { $in: ids } }).lean();
   const payload = JSON.stringify({
