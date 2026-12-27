@@ -62,7 +62,8 @@ router.post('/run',async(req,res)=>{
       });
       if(result.totalDelivered>0)accepted++;else skipped++;
     }
-    res.json({accepted,skipped});
+    const suggestions=await require('../utils/discountSuggestions').run().catch(e=>{console.error('discount suggestions',e.name);return null});
+    res.json({accepted,skipped,suggestions});
   }catch{res.sendStatus(503)}
 });
 router.use(auth);
@@ -72,6 +73,8 @@ router.use(async(req,res,next)=>{
     next();
   }catch{res.sendStatus(503)}
 });
+router.get('/discount',require('../utils/discountSuggestions').get);
+router.post('/discount',require('../utils/discountSuggestions').decide);
 router.get('/mine',async(req,res)=>{
   try{
     const user=req.user.id;

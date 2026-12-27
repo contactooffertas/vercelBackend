@@ -91,7 +91,7 @@ router.post("/add", auth, async (req, res) => {
     if (!cart) cart = new Cart({ user: req.user.id, items: [] });
 
     // Si el producto tiene flashOffer activa, esa manda SIEMPRE
-    const hasFlash = product.flashOffer && product.flashOffer.active === true;
+    const hasFlash = product.flashOffer && product.flashOffer.active === true && new Date(product.flashOffer.endAt).getTime() > Date.now();
     const basePrice = product.originalPrice || product.price;
 
     let finalPrice;
