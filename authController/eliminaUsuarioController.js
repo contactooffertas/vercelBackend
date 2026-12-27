@@ -190,6 +190,7 @@ exports.confirmDeletion = async (req, res) => {
     };
 
     // ── 1. Eliminar negocio y sus productos ────────────────────────────────
+    await require('../routes/videos').purge(userId);
     const business = await Business.findOne({ owner: userId });
     // Solo en la baja de cuenta confirmada. Cada pedido conserva su propia
     // referencia no vinculada a un usuario real para mantener el ticket ajeno.

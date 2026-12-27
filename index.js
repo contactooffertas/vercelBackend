@@ -92,7 +92,7 @@ app.get('/api/health', async (req, res) => {
 });
 
 // En instancias reutilizadas, esperar la conexión también después de un arranque fallido.
-app.use(['/api/return-mail','/api/tracking','/api/services', '/api/terminos', '/api/elimina-usuario'], async (req, res, next) => {
+app.use(['/api/videos','/api/return-mail','/api/tracking','/api/services', '/api/terminos', '/api/elimina-usuario'], async (req, res, next) => {
   try {
     await connectDB();
   } catch {
@@ -102,6 +102,7 @@ app.use(['/api/return-mail','/api/tracking','/api/services', '/api/terminos', '/
 });
 
 app.use('/p', shareRoutes);
+app.use('/api/videos',require('./routes/videos'));
 
 // ── Rutas de la API ───────────────────────────────────────────────────────────
 // Registro robusto va antes del router histórico. Solo intercepta POST /register.
