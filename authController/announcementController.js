@@ -1,3 +1,4 @@
+const adminList=require('../utils/adminList');
 // authController/announcementController.js
 const Announcement = require('../models/announcementModelChat');
 const Business     = require('../models/businessModel');
@@ -169,14 +170,10 @@ exports.getActiveAnnouncements = async (req, res) => {
  */
 exports.getSubscribers = async (req, res) => {
   try {
-    const { search = '', limit = 100 } = req.query;
+    const { search, limit } = adminList.params(req.query,100);
     const query = search ? { name: { $regex: search, $options: 'i' } } : {};
 
-    const businesses = await Business.find(query)
-      .sort({ cuotaSuscriptor: -1, createdAt: -1 })
-      .limit(Number(limit))
-      .populate('owner', 'name email')
-      .lean();
+    const businesses = await adminList.shops(Business,query,{cuotaSuscriptor:-1,createdAt:-1},0,limit);
 
     res.json({ businesses });
   } catch (err) {

@@ -1,3 +1,4 @@
+const adminList=require('../utils/adminList');
 // authController/adminController.js
 const User     = require("../models/userModel");
 const Business = require("../models/businessModel");
@@ -71,7 +72,7 @@ exports.getDashboardStats = async (req, res) => {
 ═══════════════════════════════════════════════════════════════════════════════ */
 exports.getAllUsers = async (req, res) => {
   try {
-    const { search = "", page = 1, limit = 20 } = req.query;
+    const { search, page, limit } = adminList.params(req.query);
     const query = search
       ? { $or: [{ name: { $regex: search, $options: "i" } }, { email: { $regex: search, $options: "i" } }] }
       : {};
@@ -80,7 +81,7 @@ exports.getAllUsers = async (req, res) => {
         .sort({ createdAt: -1 })
         .skip((page - 1) * Number(limit))
         .limit(Number(limit))
-        .select("-password -verificationCode"),
+        .select("name email role createdAt blocked").lean(),
       User.countDocuments(query),
     ]);
     res.json({ users, total, pages: Math.ceil(total / limit) });
@@ -119,36 +120,19 @@ exports.changeUserRole = async (req, res) => {
 ═══════════════════════════════════════════════════════════════════════════════ */
 exports.getAllBusinesses = async (req, res) => {
   try {
-    const { search = "", page = 1, limit = 20 } = req.query;
+    const { search, page, limit } = adminList.params(req.query);
     const query = search ? { name: { $regex: search, $options: "i" } } : {};
     const now   = new Date();
 
     const [businesses, total] = await Promise.all([
-      Business.find(query)
-        .sort({ createdAt: -1 })
-        .skip((page - 1) * Number(limit))
-        .limit(Number(limit))
-        .populate("owner", "name email"),
+      adminList.shops(Business,query,{createdAt:-1},(page-1)*limit,limit),
       Business.countDocuments(query),
     ]);
-
-    const withFeatured = await Promise.all(
-      businesses.map(async (b) => {
-        const featured = await Featured.findOne({
-          business: b._id, active: true, endDate: { $gte: now },
-        });
-        const featuredProductsCount = await Product.countDocuments({
-          businessId: b._id,
-          featuredPaid: true,
-          featuredUntil: { $gte: now },
-        });
-        return { ...b.toObject(), featuredInfo: featured || null, featuredProductsCount };
-      })
-    );
-
+    const withFeatured=await adminList.decorate(businesses,Featured,Product,now);
     res.json({ businesses: withFeatured, total, pages: Math.ceil(total / limit) });
   } catch (err) {
-    res.status(500).json({ message: "Error obteniendo negocios" });
+    console.error('admin.businesses',err.name,err.code,err.path);
+    res.status(500).json({ message: "No se pudieron consultar los negocios. Volvé a intentar." });
   }
 };
 
@@ -430,7 +414,7 @@ exports.searchProducts = async (req, res) => {
   try {
     const { q = "", businessId, limit = 30 } = req.query;
     const query = {};
-    if (q)          query.name       = { $regex: q, $options: "i" };
+    if (q)          query.name       = { $regex: adminList.literal(q), $options: "i" };
     if (businessId) query.businessId = businessId;
     const products = await Product.find(query)
       .limit(Number(limit))
@@ -450,7 +434,7 @@ exports.getBusinessProducts = async (req, res) => {
     const now            = new Date();
 
     const query = { businessId };
-    if (q) query.name = { $regex: q, $options: "i" };
+    if (q) query.name = { $regex: adminList.literal(q), $options: "i" };
 
     const products = await Product.find(query)
       .select("name price image category featured featuredPaid featuredUntil featuredDays businessId")
