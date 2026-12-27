@@ -85,8 +85,11 @@ router.get('/',optional,route(async(req,res)=>{
   }
   if(scope==='review')match.status={$in:['review','deleted']};
   if(scope==='saved')match.saved=user;
+  // La misma semilla conserva el orden al pedir otra página de esta visita.
+  const shuffle=scope==='feed'&&!req.query.id&&!req.query.q&&typeof req.query.mix==='string'&&/^[a-f0-9]{16}$/.test(req.query.mix);
+  const offset=shuffle&&/^\d{1,7}$/.test(req.query.before)?Number(req.query.before):0;
   if(valid(req.query.id))match._id=new mongoose.Types.ObjectId(req.query.id);
-  else if(valid(req.query.before))match._id={$lt:new mongoose.Types.ObjectId(req.query.before)};
+  else if(!shuffle&&valid(req.query.before))match._id={$lt:new mongoose.Types.ObjectId(req.query.before)};
   const filter={};
   if(scope==='feed'||scope==='saved'){
     filter['biz.blocked']={$ne:true};filter['biz.suspended']={$ne:true};
@@ -100,11 +103,14 @@ router.get('/',optional,route(async(req,res)=>{
     const needle=new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'i');
     filter.$or=[{title:needle},{'biz.name':needle}];
   }
-  const rows=await Clip.aggregate([{$match:match},{$sort:{_id:-1}},
+  const rows=await Clip.aggregate([{$match:match},...(shuffle?[
+      {$set:{mixRank:{$toHashedIndexKey:{$concat:[req.query.mix,{$toString:'$_id'}]}}}},
+      {$sort:{mixRank:1,_id:1}}
+    ]:[{$sort:{_id:-1}}]),
     {$lookup:{from:Shop.collection.name,localField:'shop',foreignField:'_id',as:'biz'}},
-    {$unwind:'$biz'},{$match:filter},{$limit:13}]);
+    {$unwind:'$biz'},{$match:filter},...(offset?[{$skip:offset}]:[]),{$limit:13}]);
   const items=rows.slice(0,12).map(c=>view(c,c.biz,user,scope==='review'));
-  res.json({items,next:rows.length>12?items.at(-1).id:null,...(scope==='mine'?{plus:paid(shop),shop:shop.name}:{})});
+  res.json({items,next:rows.length>12?(shuffle?String(offset+12):items.at(-1).id):null,...(scope==='mine'?{plus:paid(shop),shop:shop.name}:{})});
 }));
 router.get('/hidden',auth,member,route(async(req,res)=>{
   const h=await Hidden.findById(req.user.id).lean();
