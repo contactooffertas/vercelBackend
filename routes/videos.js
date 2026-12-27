@@ -117,25 +117,42 @@ router.put('/hidden/:shop',auth,member,route(async(req,res)=>{
   await Hidden.updateOne({_id:req.user.id},{[req.body.hide?'$addToSet':'$pull']:{shops:req.params.shop}},{upsert:true});
   res.json({ok:true});
 }));
-const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:3900000,files:1,fields:3,fieldSize:512}}).single('clip');
+const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:3900000,files:1,fields:6,fieldSize:512}}).single('clip');
 router.post('/',auth,member,route(async(req,res)=>{
   const s=await shopOf(req.user.id);
   if(!paid(s))throw error(403,'Necesitás una tienda activa con suscripción Plus vigente.');
   await new Promise((resolve,reject)=>upload(req,res,err=>err?reject(error(413,'El archivo supera el límite. Probá un video más corto.')):resolve()));
   const title=await checkTitle(req.body.title);
   if(req.body.terms!=='v1'||!req.file||!['video/mp4','video/webm'].includes(req.file.mimetype))throw error(400,'Seleccioná un video válido y aceptá las normas.');
-  const bytes=req.file.buffer;
+  let bytes=req.file.buffer;
+  const {batch,part,count}=req.body;
+  if(batch!==undefined){
+    if(!/^[a-f0-9]{32}$/.test(String(batch))||!/^([1-5])$/.test(count)||!/^\d$/.test(part)||+part>=+count)
+      throw error(400,'Datos de carga inválidos.');
+    const parts=mongoose.connection.collection('rm_clip_parts');
+    await parts.createIndex({expires:1},{expireAfterSeconds:0});
+    const owner=String(req.user.id),key=owner+'-'+part;
+    const match={owner,batch,count,mime:req.file.mimetype,expires:{$gt:new Date()}};
+    if(+part<+count-1){
+      await parts.replaceOne({_id:key},{_id:key,owner,batch,count,part,mime:req.file.mimetype,bytes,expires:new Date(Date.now()+900000)},{upsert:true});
+      return res.json({received:+part});
+    }
+    const rows=await parts.find(match,{promoteBuffers:true}).sort({part:1}).toArray();
+    if(rows.length!==+count-1||rows.some((r,i)=>+r.part!==i))throw error(409,'La carga se interrumpió. Volvé a publicar el video.');
+    bytes=Buffer.concat([...rows.map(r=>Buffer.isBuffer(r.bytes)?r.bytes:Buffer.from(r.bytes.value(true))),bytes]);
+    await parts.deleteMany({owner,batch});
+  }
   if(!(bytes.toString('ascii',4,8)==='ftyp'||bytes.subarray(0,4).toString('hex')==='1a45dfa3'))throw error(422,'Formato de video no válido.');
   const result=await new Promise((resolve,reject)=>{
     cloud.uploader.upload_stream({resource_type:'video',type:'authenticated',folder:'rm-clips',format:'mp4',
-      transformation:[{duration:30,width:540,height:960,crop:'pad',background:'rgb:142e46',video_codec:'h264',bit_rate:'750k'}]},
-      (err,data)=>err?reject(err):resolve(data)).end(req.file.buffer);
+      transformation:[{duration:90,width:540,height:960,crop:'pad',background:'rgb:142e46',video_codec:'h264',bit_rate:'750k'}]},
+      (err,data)=>err?reject(err):resolve(data)).end(bytes);
   });
   try{
-    if(result.type!=='authenticated'||result.format!=='mp4'||result.width!==540||result.height!==960||!(result.duration>0&&result.duration<=30.05)||result.bytes>4100000)
-      throw error(422,'No se pudo normalizar el video a 30 segundos. Probá otro archivo.');
+    if(result.type!=='authenticated'||result.format!=='mp4'||result.width!==540||result.height!==960||!(result.duration>0&&result.duration<=90.1)||result.bytes>20000000)
+      throw error(422,'No se pudo normalizar el video a 90 segundos. Probá otro archivo.');
     if(!paid(await shopOf(req.user.id)))throw unavailable();
-    const c=await Clip.create({owner:req.user.id,shop:s._id,title,asset:result.public_id,duration:Math.min(30,Math.ceil(result.duration)),termsAt:new Date()});
+    const c=await Clip.create({owner:req.user.id,shop:s._id,title,asset:result.public_id,duration:Math.min(90,Math.ceil(result.duration)),termsAt:new Date()});
     res.status(201).json(view(c,s,req.user.id));
   }catch(e){await removeAsset(result.public_id);throw e}
 }));
@@ -156,11 +173,12 @@ router.get('/:id/media',optional,route(async(req,res)=>{
   const url=cloud.url(c.asset,{resource_type:'video',type:'authenticated',secure:true,sign_url:true,format:'mp4'});
   const headers={};
   if(req.headers.range&&/^bytes=\d+-\d*$/.test(req.headers.range))headers.Range=req.headers.range;
-  const upstream=await fetch(url,{headers,signal:AbortSignal.timeout(20000)});
+  const upstream=await fetch(url,{headers,signal:AbortSignal.timeout(60000)});
   if(!upstream.ok)return res.sendStatus(upstream.status===416?416:502);
   res.set('Content-Type','video/mp4').set('Accept-Ranges','bytes');
   if(upstream.headers.has('content-range'))res.set('Content-Range',upstream.headers.get('content-range'));
-  res.status(upstream.status).end(Buffer.from(await upstream.arrayBuffer()));
+  res.status(upstream.status);
+  await require('node:stream/promises').pipeline(require('node:stream').Readable.fromWeb(upstream.body),res);
 }));
 router.patch('/:id',auth,member,route(async(req,res)=>{
   const title=await checkTitle(req.body.title);
@@ -206,3 +224,4 @@ router.post('/:id/moderate',auth,admin,route(async(req,res)=>{
   res.json({ok:true});
 }));
 module.exports=router;
+

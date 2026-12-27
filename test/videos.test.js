@@ -9,15 +9,15 @@ const clips={findById:()=>chain(c),aggregate:async pipeline=>{
 updateOne:async(q,u)=>{if(q.status&&c.status!==q.status)return {modifiedCount:0};Object.assign(c,u.$set);return {modifiedCount:1}},
 deleteOne:async()=>{c=null},findOneAndUpdate:(q,u)=>{if(u.$addToSet)c.saved=[...new Set([...c.saved,user])];return chain(c)}};
 const mocks={express:{Router:()=>router},mongoose:{Schema:class{static Types={ObjectId:String};index(){}},models:{MarketClip:clips,ClipHidden:{findById:()=>chain(null)}},Types:{ObjectId:String}},
-multer:Object.assign(()=>({single:()=>()=>{throw Error("unexpected upload")}}),{memoryStorage:()=>({})}),
+multer:Object.assign(()=>({single:()=>(req,res,next)=>{req.file={mimetype:"video/mp4",buffer:Buffer.from(req.body.part==="0"?"0000ftyp":"end")};next()}}),{memoryStorage:()=>({})}),
 '../middleware/authMiddleware':(req,res,next)=>req.user?next():res.sendStatus(401),
 '../models/businessModel':{collection:{name:'shops'},findById:()=>chain(s),findOne:()=>chain(s),updateOne:async(q,u)=>Object.assign(s,u.$set)},
 '../config/cloudinary':{url:()=>'',uploader:{destroy:async()=>({result:'ok'})}},
 '../models/userModel':{exists:async()=>true},'../utils/contentPolicy':{findForbiddenInObjectAsync:async()=>null}};
-new Function('require','module','fetch',SOURCE)(k=>mocks[k],{},async()=>({ok:true,headers:new Headers(),status:200,arrayBuffer:async()=>new ArrayBuffer(16)}));
+new Function('require','module','fetch',SOURCE)(k=>mocks[k]||require(k),{},async()=>({ok:true,headers:new Headers(),status:200,body:new Response('test').body}));
 function call(key,who,body={},role='user'){
  return new Promise((resolve,reject)=>{
- let status=200;const res={set(){return this},status(n){status=n;return this},json(data){resolve({status,data})},sendStatus(n){resolve({status:n})},end(){resolve({status})}};
+ let status=200;const res=Object.assign(new (require('node:stream').Writable)({write(chunk,encoding,cb){cb()}}),{set(){return this},status(n){status=n;return this},json(data){resolve({status,data})},sendStatus(n){resolve({status:n})}});res.on('finish',()=>resolve({status}));
  const req={headers:who?{authorization:'test'}:{},params:{id},query:{},body,user:who?{id:who,role}:null};let n=0;
  function next(){Promise.resolve(routes[key][n++](req,res,next)).catch(reject)}next();
  })
@@ -42,5 +42,17 @@ assert.equal((await call('post/:id/moderate',user,{action:'block'},'admin')).sta
 assert.equal(s.blocked,true);
 c.status='live';assert.equal((await call('get/:id/media')).status,404);
 c.status='review';await call('post/:id/moderate',user,{action:'delete'},'admin');assert.equal(c,null);
-console.log('17 comprobaciones OK')
+s.blocked=false;s.cuotaSuscriptor=true;
+let row;
+mocks.mongoose.connection={collection:()=>({createIndex:async()=>{},replaceOne:async(k,r)=>row=r,find:q=>({sort:()=>({toArray:async()=>row?.batch===q.batch?[row]:[]})}),deleteMany:async()=>{row=null}})};
+clips.create=async o=>({...o,_id:id,likes:[],saved:[],reporters:[],status:'live'});
+mocks['../config/cloudinary'].uploader.upload_stream=(opts,cb)=>({end(b){
+assert.equal(b.toString(),'0000ftypend');assert.equal(opts.transformation[0].duration,90);
+cb(null,{width:540,height:960,bytes:12000000,type:'authenticated',format:'mp4',duration:89.9,public_id:'clip'})}});
+const form={terms:'v1',title:'Prueba',batch:'a'.repeat(32),part:'1',count:'2'};
+assert.equal((await call('post/',owner,form)).status,409);
+assert.equal((await call('post/',owner,{...form,part:'0'})).status,200);
+assert.equal((await call('post/',owner,form)).data.duration,90);
+assert.equal(row,null);
+console.log('Videos OK')
 })()
