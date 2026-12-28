@@ -7,7 +7,7 @@ const Category = require('../models/categoryModel');
 const User = require('../models/userModel');
 const { notifyUsers } = require('./pushRoute');
 const { MARKET_CATEGORIES, categoryQueryValues } = require('../utils/categories');
-const { validId, check, clean, amount, area, recipients, view } = require('../utils/wanted');
+const { wantedPhoto, validId, check, clean, amount, area, recipients, view } = require('../utils/wanted');
 
 const day = 86400000;
 const business = {blocked:{$ne:true}, suspended:{$ne:true}};
@@ -66,7 +66,7 @@ router.get('/',async(req,res)=>{
   // Never load conversation bodies for an inbox page.
   const rows = await req.box.aggregate([
     {$match:req.access}, {$sort:{updated:-1,_id:-1}}, {$skip:skip}, {$limit:21},
-    {$project:{title:1,label:1,expires:1,closed:1,updated:1,
+    {$project:{photo:1,title:1,label:1,expires:1,closed:1,updated:1,
       mine:{$eq:['$buyer',req.uid]}, unread:{$in:[req.uid,'$unread']},
       count:{$cond:[{$eq:['$buyer',req.uid]},{$size:'$to'},'$$REMOVE']},
       replies:{$cond:[{$eq:['$buyer',req.uid]},{$size:{$objectToArray:'$threads'}},
@@ -83,6 +83,7 @@ router.post('/',async(req,res)=>{
   check(/^[a-zA-Z0-9-]+$/.test(nonce),'Identificador inválido.');
   const previous = await req.box.findOne({buyer:req.uid,nonce},{projection:{to:1}});
   if (previous) return res.json({_id:previous._id,count:previous.to.length});
+  const photo = wantedPhoto(input.photo);
   const title = clean(input.title,4,100);
   const description = clean(input.description || '',0,500);
   const budget = amount(input.budget);
@@ -105,7 +106,7 @@ router.post('/',async(req,res)=>{
   const to = [...names.keys()];
   const _id = randomBytes(12).toString('hex');
   await req.box.insertOne({_id,nonce,buyer:req.uid,to,names:Object.fromEntries(names),service,
-    title,description,budget,label:option.label,km:input.km||0,created,updated:created,
+    photo,title,description,budget,label:option.label,km:input.km||0,created,updated:created,
     expires,purge:new Date(+expires+30*day),threads:{},unread:to,closed:false});
   await push(to,_id,'Nuevo pedido · '+option.label,'Abrí el aviso para enviar una propuesta.');
   res.status(201).json({_id,count:to.length});
