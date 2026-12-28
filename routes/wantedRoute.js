@@ -14,6 +14,17 @@ const { deleteClosed, wantedPhoto, validId, check, clean, amount, area, recipien
 const day = 86400000;
 const business = {blocked:{$ne:true}, suspended:{$ne:true}};
 const services = {active:true, blocked:false};
+const {tradeOptions} = require('../utils/wantedTrades');
+router.get('/shared/:token',async(req,res)=>{
+  res.set({'Cache-Control':'private, no-store','X-Robots-Tag':'noindex'});
+  const shareKey = req.params.token;
+  check(/^[a-f0-9]{48}$/.test(shareKey),'Enlace no disponible.',404);
+  const doc = await mongoose.connection.db.collection('wanted').findOne(
+    {shareKey,closed:false,expires:{$gt:new Date()}},
+    {projection:{_id:0,title:1,label:1,expires:1}});
+  check(doc,'El aviso venció, se cerró o se desactivó el enlace.',404);
+  res.json(doc);
+});
 let ready;
 router.use(require('../middleware/authMiddleware'), async (req,res,next) => {
   try {
@@ -24,6 +35,7 @@ router.use(require('../middleware/authMiddleware'), async (req,res,next) => {
     req.box = db.collection('wanted');
     req.limits = db.collection('wanted_limits');
     ready ||= Promise.all([
+      req.box.createIndex({shareKey:1},{unique:true,sparse:true}),
       req.box.createIndex({buyer:1,nonce:1},{unique:true}),
       req.box.createIndex({buyer:1,updated:-1}), req.box.createIndex({to:1,updated:-1}),
       req.box.createIndex({unread:1}), req.box.createIndex({purge:1},{expireAfterSeconds:0}),
@@ -57,7 +69,7 @@ async function options() {
   return [
     ...list.filter(c=>c.slug!=='supermercado').map(c=>({key:'b:'+c.slug,label:c.name})),
     {key:'b:supermercado',label:'Supermercado'},
-    ...trades.filter(Boolean).sort().map(t=>({key:'s:'+t,label:'Servicio · '+t}))
+    ...tradeOptions(trades)
   ];
 }
 function categoriesFor(slug) {
@@ -102,10 +114,10 @@ router.post('/',async(req,res)=>{
   const slug = option.key.slice(2);
   const cats = categoriesFor(slug);
   const rows = await (service
-    ? Service.find({...services,...geo,trades:slug}).select('owner displayName')
+    ? Service.find({...services,...geo,trades:{$in:option.aliases}}).select('owner displayName')
     : Business.find({...business,...geo,categories:{$in:cats}}).select('owner name')).lean();
   const names = recipients(rows,req.uid);
-  check(names.size,'No hay destinatarios para ese rubro y zona. Probá ampliar el radio.',422);
+  check(service || names.size,'No hay destinatarios para ese rubro y zona. Probá ampliar el radio.',422);
   await limit(req,'publish',day,5);
   const created = new Date();
   const expires = new Date(Date.now()+input.hours*3600000);
@@ -116,7 +128,7 @@ router.post('/',async(req,res)=>{
   await req.box.insertOne({_id,slug,profiles,nonce,buyer:req.uid,to,names:Object.fromEntries(names),service,
     photo,title,description,budget,label:option.label,km:input.km||0,created,updated:created,
     expires,purge:new Date(+expires+30*day),threads:{},unread:to,closed:false});
-  await push(to,_id,'Nuevo pedido · '+option.label,'Abrí el aviso para enviar una propuesta.');
+  if(to.length) await push(to,_id,'Nuevo pedido · '+option.label,'Abrí el aviso para enviar una propuesta.');
   res.status(201).json({_id,count:to.length});
 });
 router.param('id',(req,res,next,id)=>{
@@ -132,7 +144,10 @@ router.get('/:id/related',async(req,res)=>{
   const scope = {owner:{$in:doc.to}};
   if (doc.profiles) scope._id = {$in:doc.profiles};
   if (doc.service) {
-    if (doc.slug) scope.trades = doc.slug;
+    if (doc.slug) {
+      const choices = tradeOptions([doc.slug,...await Service.distinct('trades',{...scope,...services})]);
+      scope.trades = {$in:choices.find(o=>o.aliases.includes(doc.slug))?.aliases || [doc.slug]};
+    }
     const profiles = await Service.find({...scope,...services}).select('owner displayName headline').lean();
     return res.json(related(doc,profiles,[]));
   }
@@ -147,6 +162,16 @@ router.get('/:id',async(req,res)=>{
   const doc = await req.box.findOne(req.match);
   check(doc,'Aviso no disponible.',404);
   res.json(view(doc,req.uid));
+});
+router.post('/:id/share',async(req,res)=>{
+  const enabled = req.body?.enabled;
+  check(typeof enabled==='boolean','Indicá si querés compartir el aviso.');
+  const result = await req.box.updateOne(
+    {_id:req.params.id,buyer:req.uid,closed:false,expires:{$gt:new Date()}},
+    enabled ? [{$set:{shareKey:{$ifNull:['$shareKey',randomBytes(24).toString('hex')]}}}]
+      : {$unset:{shareKey:''}});
+  check(result.matchedCount,'Aviso no disponible.',404);
+  res.json({ok:true});
 });
 router.post('/:id/read',async(req,res)=>{
   const updated = new Date(req.body?.updated);

@@ -62,7 +62,7 @@ function view(doc, uid) {
   const { _id, photo, title, description, label, budget, km, expires, created, updated, closed } = doc;
   const threads = Object.entries(doc.threads).filter(([id]) => mine || id === uid)
     .map(([id, messages]) => ({id, name:doc.names[id], messages}));
-  return { _id, photo, title, description, label, budget, km, expires, created, updated, closed, mine,
+  return { ...(mine && doc.shareKey ? {shareKey:doc.shareKey} : {}), _id, photo, title, description, label, budget, km, expires, created, updated, closed, mine,
     open: !closed && doc.expires > new Date(), unread: doc.unread.includes(uid),
     count: mine ? doc.to.length : undefined, threads };
 }
