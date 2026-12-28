@@ -90,6 +90,27 @@ exports.createAnnouncement = async (req, res) => {
       io.emit('new_announcement', payload);
     }
 
+    // Los avisos también llegan a dispositivos sin una conexión de socket abierta.
+    try {
+      const roleFilter = audience === 'all' ? {} : audience === 'seller'
+        ? {role:{$in:['admin','seller']}} : {role:{$ne:'seller'}};
+      const [phones, browsers] = await Promise.all([
+        require('../models/fcmDeviceModel').distinct('user',{active:true}),
+        require('../models/pushsuscriptionmodel').distinct('user')
+      ]);
+      const ids = [...new Set([...phones,...browsers].filter(Boolean).map(String))];
+      for(let i=0;i<ids.length;i+=100) {
+        const users = await require('../models/userModel').find({
+          ...roleFilter,_id:{$in:ids.slice(i,i+100)}
+        }).select('_id').lean();
+        if(users.length) await require('../routes/pushRoute').notifyUsers(users.map(u=>String(u._id)),{
+          title:Array.from(announcement.title).slice(0,100).join(''),
+          body:Array.from(announcement.message).slice(0,220).join(''),
+          type:'announcement',tag:'announcement-'+announcement._id,url:'/chatpage'
+        });
+      }
+    } catch(err) { console.error('[announcement push]',err.name); }
+
     res.status(201).json({
       message:      `Anuncio creado y enviado a "${audience}"`,
       announcement,
