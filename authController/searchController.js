@@ -1,3 +1,4 @@
+const lookup = require("../utils/catalogLookup");
 const mongoose = require("mongoose");
 const jwt = require("jsonwebtoken");
 const SearchKeyword = require("../models/searchKeywordModel");
@@ -62,12 +63,12 @@ function distanceMeters(lat1, lng1, lat2, lng2) {
 }
 
 function productDistance(product, lat, lng) {
-  const coordinates = product.location?.coordinates?.length
+  const coordinates = product.location?.coordinates?.some(Number)
     ? product.location.coordinates
     : product.businessId?.location?.coordinates;
   if (!Array.isArray(coordinates) || coordinates.length < 2) return null;
   const [productLng, productLat] = coordinates.map(Number);
-  if (!Number.isFinite(productLat) || !Number.isFinite(productLng)) return null;
+  if ((!productLat && !productLng) || !Number.isFinite(productLat) || !Number.isFinite(productLng)) return null;
   return distanceMeters(lat, lng, productLat, productLng);
 }
 
@@ -118,17 +119,27 @@ exports.publicCategories = async (_req, res) => {
 
 exports.suggest = async (req, res) => {
   try {
-    const q = String(req.query.q || "");
+    const q = String(req.query.q || "").trim().slice(0,120);
     if (await findManagedForbiddenText(q)) return res.json({ suggestions: [] });
     const limit = Math.min(12, Math.max(1, Number(req.query.limit || 8)));
-    const suggestions = await getSuggestions(q, limit);
-    res.json({
-      suggestions: suggestions.map(s => ({
-        text: s.keyword,
-        category: s.category,
-        source: s.source,
-      })),
-    });
+    if (q.length < 2) return res.json({suggestions:[]});
+    const [catalog,keywords] = await Promise.all([
+      lookup(q,true).catch(()=>null),getSuggestions(q,limit).catch(()=>[])
+    ]);
+    const live = catalog ? [
+      ...catalog.products.map(p=>({text:p.name,source:'Producto',score:p.relevance})),
+      ...catalog.businesses.map(b=>({text:b.name,source:'Negocio',score:b.relevance})),
+      ...catalog.services.map(p=>({text:p.displayName,source:'Servicio',score:p.relevance}))
+    ].sort((a,b)=>b.score-a.score) : [];
+    const seen = new Set();
+    const suggestions = [...live,...keywords.map(s=>({text:s.keyword,category:s.category,source:s.source}))]
+      .filter(s=>{
+        const key=normalizeText(s.text);
+        if(!key || seen.has(key))return false;
+        seen.add(key);
+        return true;
+      }).slice(0,limit);
+    res.json({suggestions});
   } catch (error) {
     res.status(500).json({ message: "No se pudieron cargar sugerencias" });
   }
@@ -136,7 +147,7 @@ exports.suggest = async (req, res) => {
 
 exports.resolve = async (req, res) => {
   try {
-    const q = String(req.query.q || "");
+    const q = String(req.query.q || "").trim().slice(0,120);
     if (await findManagedForbiddenText(q)) return res.status(400).json({ message: "La búsqueda contiene términos no permitidos." });
     const intent = await resolveIntent(q);
     res.json(intent);
@@ -149,13 +160,13 @@ exports.smartSearch = async (req, res) => {
   try {
     // La siembra del diccionario nunca debe bloquear una búsqueda del usuario.
     ensureSearchSeeds().catch(() => {});
-    const q = String(req.query.q || "");
+    const q = String(req.query.q || "").trim().slice(0,120);
     if (await findManagedForbiddenText(q)) return res.status(400).json({ message: "La búsqueda contiene términos no permitidos." });
     const lat = Number(req.query.lat);
     const lng = Number(req.query.lng);
     const radius = Number(req.query.radius || 10000);
     const limit = Math.min(60, Math.max(1, Number(req.query.limit || 30)));
-    const intent = await resolveIntent(q);
+    const [intent,catalog] = await Promise.all([resolveIntent(q),lookup(q)]);
     const authenticatedUserId = authenticatedSearchUser(req);
     const searchProfile = authenticatedUserId && mongoose.Types.ObjectId.isValid(authenticatedUserId)
       ? await User.findById(authenticatedUserId).select("searchAffinities").lean().catch(() => null)
@@ -179,84 +190,22 @@ exports.smartSearch = async (req, res) => {
       }).catch(() => {});
     }
 
-    const regexParts = intent.terms.map(t => t.replace(/[.*+?^$()|[\]\\]/g, "\\$&")).filter(Boolean);
-    const termRegex = regexParts.length ? new RegExp(regexParts.join("|"), "i") : null;
-
-    const productQuery = { blocked: { $ne: true } };
-    // Una categoría resuelta es un filtro obligatorio, no una alternativa.
-    if (intent.categories.length) {
-      productQuery.category = { $in: intent.categories.flatMap(categoryQueryValues) };
-    } else if (termRegex) {
-      productQuery.$or = [{ name: termRegex }, { description: termRegex }];
+    const radiusSelection = selectSearchRadius(catalog.products.length ? catalog.products : catalog.businesses, lat, lng, radius);
+    if (!catalog.products.length) radiusSelection.products = [];
+    const visibleProducts = radiusSelection.products.sort((a,b)=>
+      b.relevance-a.relevance || (a.distanceMeters??Infinity)-(b.distanceMeters??Infinity) ||
+      affinityScore(b.category,affinities)-affinityScore(a.category,affinities)
+    ).slice(0,limit);
+    const shops = new Map(catalog.businesses.map(b=>[String(b._id),b]));
+    for(const p of visibleProducts){
+      const id=String(p.businessId._id);
+      if(!shops.has(id))shops.set(id,{...p.businessId,relevance:0});
     }
-
-    const products = await Product.find(productQuery)
-      .limit(limit)
-      .populate("businessId", "name city logo verified rating totalRatings categories location blocked")
-      .lean()
-      .maxTimeMS(1500);
-
-    const radiusSelection = selectSearchRadius(products, lat, lng, radius);
-    const visibleProducts = [...radiusSelection.products].sort((a, b) =>
-      affinityScore(b.category, affinities) - affinityScore(a.category, affinities)
-    );
-    const productBusinessIds = [...new Set(visibleProducts.map(p => p.businessId?._id?.toString()).filter(Boolean))];
-    const productBusinessObjectIds = productBusinessIds
-      .filter((id) => mongoose.Types.ObjectId.isValid(id))
-      .map((id) => new mongoose.Types.ObjectId(id));
-    let businesses = [];
-
-    if (Number.isFinite(lat) && Number.isFinite(lng)) {
-      const geoQuery = { blocked: { $ne: true } };
-      if (intent.categories.length) {
-        geoQuery.$or = [
-          { categories: { $in: intent.categories.flatMap(categoryQueryValues) } },
-          { _id: { $in: productBusinessObjectIds } },
-        ];
-      } else if (productBusinessIds.length) {
-        geoQuery._id = { $in: productBusinessIds };
-      }
-      businesses = await Business.aggregate([
-        {
-          $geoNear: {
-            near: { type: "Point", coordinates: [lng, lat] },
-            distanceField: "distanceMeters",
-            maxDistance: radiusSelection.effectiveRadius > 0 ? radiusSelection.effectiveRadius : 999999999,
-            spherical: true,
-            query: geoQuery,
-          },
-        },
-        { $limit: 30 },
-        {
-          $project: {
-            name: 1, description: 1, city: 1, logo: 1, rating: 1,
-            totalRatings: 1, verified: 1, categories: 1, address: 1,
-            phone: 1, followers: 1, distanceMeters: 1, location: 1,
-          },
-        },
-      ]);
-    } else {
-      const bizQuery = { blocked: { $ne: true } };
-      if (intent.categories.length) {
-        bizQuery.$or = [
-          { categories: { $in: intent.categories.flatMap(categoryQueryValues) } },
-          { _id: { $in: productBusinessObjectIds } },
-        ];
-      } else if (productBusinessIds.length) {
-        bizQuery._id = { $in: productBusinessObjectIds };
-      }
-      businesses = await Business.find(bizQuery)
-        .limit(30)
-        .select("name description city logo rating totalRatings verified categories address phone followers location")
-        .lean();
-    }
-
-    businesses.sort((a, b) => {
-      const preference = affinityScore(b.categories, affinities) - affinityScore(a.categories, affinities);
-      if (preference) return preference;
-      if (typeof a.distanceMeters === "number" && typeof b.distanceMeters === "number") return a.distanceMeters - b.distanceMeters;
-      return Number(b.rating || 0) - Number(a.rating || 0);
-    });
+    const businesses = [...shops.values()].map(b=>({
+      ...b,distanceMeters:Number.isFinite(lat)&&Number.isFinite(lng)?productDistance(b,lat,lng):null
+    })).filter(b=>!radiusSelection.effectiveRadius || b.distanceMeters===null ||
+      b.distanceMeters<=radiusSelection.effectiveRadius || visibleProducts.some(p=>String(p.businessId._id)===String(b._id)))
+      .sort((a,b)=>b.relevance-a.relevance || (a.distanceMeters??Infinity)-(b.distanceMeters??Infinity)).slice(0,30);
 
     const mappedBusinesses = businesses.map(b => ({
       ...b,
@@ -290,6 +239,8 @@ exports.smartSearch = async (req, res) => {
       personalized: Boolean(authenticatedUserId && affinities.length),
       products: mappedProducts,
       businesses: mappedBusinesses,
+      services: catalog.services.slice(0,30),
+      approximate: catalog.approximate,
       radius: {
         requested: radiusSelection.requestedRadius,
         effective: radiusSelection.effectiveRadius,
