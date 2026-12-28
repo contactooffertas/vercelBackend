@@ -205,7 +205,15 @@ exports.getMessages = async (req, res) => {
 exports.sendMessage = async (req, res) => {
   try {
     const me     = req.user?._id || req.user?.id;
-    const { conversationId, text, replyTo } = req.body;
+    const { conversationId, text, replyTo, replyAs, inlineNonce } = req.body;
+    let directId;
+    if (inlineNonce !== undefined || replyAs !== undefined) {
+      if (replyAs !== String(me) || !/^[a-f0-9-]{36}$/.test(inlineNonce) ||
+          typeof text !== 'string' || text.length > 600 || req.file)
+        return res.status(403).json({error:'Revisá la sesión y la respuesta.'});
+      directId = require('node:crypto').createHash('sha256')
+        .update(JSON.stringify([String(me),conversationId,inlineNonce])).digest('hex').slice(0,24);
+    }
 
     if (!conversationId) return res.status(400).json({ error: 'conversationId requerido' });
     if (!text?.trim() && !req.file) return res.status(400).json({ error: 'Enviá texto o imagen' });
@@ -250,7 +258,10 @@ exports.sendMessage = async (req, res) => {
       };
     }
 
+    if (directId && await Message.exists({_id:directId, sender:me, conversation:conversationId}))
+      return res.json({ok:true});
     const msg = await Message.create({
+      ...(directId ? {_id:directId} : {}),
       conversation: conversationId,
       sender:       me,
       text:         text?.trim() || '',

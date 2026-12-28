@@ -202,14 +202,13 @@ async function notifyUsers(userIds, data) {
     image:data.image,
     badgeCount: Number(data.badgeCount || 1), type: data.type || 'general',
   });
-  const webResults = await Promise.allSettled(subs.map(async doc => {
+  const webResults = Promise.allSettled(subs.map(async doc => {
     try { await webpush.sendNotification(doc.subscription, payload); return true; }
     catch (err) {
       if ([404, 410].includes(err.statusCode)) await PushSub.deleteOne({ _id: doc._id });
       return false;
     }
   }));
-  const webDelivered = webResults.filter(result => result.status === 'fulfilled' && result.value === true).length;
   let fcmDelivered = 0;
   const messaging = firebaseMessaging();
   if (messaging) {
@@ -217,22 +216,26 @@ async function notifyUsers(userIds, data) {
     const fcmResults = await Promise.allSettled(devices.map(async device => {
       try {
         const reply = data.reply && String(device.user)===data.reply.recipient ? data.reply : null;
-        const native = device.inlineReply === true;
-        const body = native && reply ? reply.preview : String(data.body || 'Tenés una notificación nueva');
+        const chat = ['chat_message','group_message'].includes(data.type) && !!data.conversationId;
+        // Let Android display non-interactive alerts without starting our process.
+        const native = device.inlineReply === true && (chat || !!reply);
+        const body = Array.from(native && reply ? reply.preview : String(data.body || 'Tenés una notificación nueva')).slice(0,280).join('');
+        const title = Array.from(String(data.title || 'Rosario Market')).slice(0,90).join('');
         await messaging.send({
           token: device.token,
           notification: native ? undefined : {
-            title: String(data.title || 'Rosario Market'),
+            title,
             body,
             ...(data.image ? { imageUrl: String(data.image) } : {}),
           },
           data: {
-            title: String(data.title || 'Rosario Market'),
+            title,
             body,
+            ...(native && chat ? {recipient:String(device.user)} : {}),
             ...(native && reply ? {wantedId:reply.wantedId,seller:reply.seller,recipient:reply.recipient} : {}),
             url: String(data.url || '/'),
-            icon: String(data.icon || ''),
-            image: String(data.image || ''),
+            icon: '',
+            image: '',
             conversationId: String(data.conversationId || ''),
             messageId: String(data.messageId || ''),
             badgeCount: String(data.badgeCount || 1),
@@ -246,7 +249,7 @@ async function notifyUsers(userIds, data) {
               channelId: 'rm_notifications_v398',
               icon: 'ic_rm_notification',
               sound: 'default',
-              visibility: reply ? 'private' : 'public',
+              visibility: (reply || chat) ? 'private' : 'public',
               notificationCount: Math.max(1, Number(data.badgeCount || 1)),
               tag: String(data.messageId || data.tag || ('rm-' + Date.now())),
               defaultVibrateTimings: true,
@@ -276,6 +279,7 @@ async function notifyUsers(userIds, data) {
     }));
     fcmDelivered = fcmResults.filter(result => result.status === 'fulfilled' && result.value === true).length;
   }
+  const webDelivered=(await webResults).filter(r=>r.status==="fulfilled" && r.value===true).length;
   return { webDelivered, fcmDelivered, totalDelivered: webDelivered + fcmDelivered };
 }
 
