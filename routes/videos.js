@@ -7,11 +7,12 @@ const Shop=require('../models/businessModel');
 const auth=require('../middleware/authMiddleware');
 const {findForbiddenInObjectAsync}=require('../utils/contentPolicy');
 const router=express.Router();
+const {ownsClip,changeVideoPause}=require('../utils/videoPause');
 const oid=mongoose.Schema.Types.ObjectId;
 const schema=new mongoose.Schema({
   shop:{type:oid,required:true,index:true},owner:{type:oid,required:true},
   title:{type:String,required:true},asset:{type:String,required:true},duration:Number,
-  status:{type:String,enum:['live','review','deleted'],default:'live',index:true},
+  status:{type:String,enum:['live','paused','review','deleted'],default:'live',index:true},
   termsAt:Date,likes:[String],saved:[String],reporters:[String],reason:String,reportedAt:Date
 },{timestamps:true});
 schema.index({status:1,_id:-1});
@@ -173,7 +174,9 @@ async function lookup(id){
 router.get('/:id/media',optional,route(async(req,res)=>{
   const {c,s}=await lookup(req.params.id);
   if(c.status==='deleted')throw unavailable();
-  if(!active(s)||c.status!=='live'){
+  if(c.status==='paused'){
+    if(!ownsClip(c,s,req.user?.id))throw unavailable();
+  }else if(!active(s)||c.status!=='live'){
     if(!req.user?.id||req.user.role!=='admin'||!await User.exists({_id:req.user.id,role:'admin'}))throw unavailable();
   }
   const url=cloud.url(c.asset,{resource_type:'video',type:'authenticated',secure:true,sign_url:true,format:'mp4'});
@@ -185,6 +188,11 @@ router.get('/:id/media',optional,route(async(req,res)=>{
   if(upstream.headers.has('content-range'))res.set('Content-Range',upstream.headers.get('content-range'));
   res.status(upstream.status);
   await require('node:stream/promises').pipeline(require('node:stream').Readable.fromWeb(upstream.body),res);
+}));
+router.patch('/:id/pause',auth,member,route(async(req,res)=>{
+  const {c,s}=await lookup(req.params.id);
+  const {status,...result}=await changeVideoPause(Clip,c,s,req.user.id,req.body?.paused,paid(s));
+  res.status(status).json(result);
 }));
 router.patch('/:id',auth,member,route(async(req,res)=>{
   const title=await checkTitle(req.body.title);
@@ -220,7 +228,7 @@ router.post('/:id/report',auth,member,route(async(req,res)=>{
 router.post('/:id/moderate',auth,admin,route(async(req,res)=>{
   const {c,s}=await lookup(req.params.id);
   const action=req.body.action;
-  if(c.status==='live')throw unavailable();
+  if(!['review','deleted'].includes(c.status))throw unavailable();
   if(action==='delete')await erase(c);
   else if(action==='restore'&&c.status==='review'){
     await Clip.updateOne({_id:c._id,status:'review'},{$set:{status:'live'},$unset:{reason:1,reportedAt:1}});
