@@ -38,3 +38,17 @@ test('rechaza importes, texto y claves inválidas',()=>{
   assert.throws(()=>clean('muy largo',1,4));
   assert.equal(validId('a.$unset'),false);
 });
+const { wantedPhoto } = require('../utils/wanted');
+test('foto opcional se conserva en el pedido y sin foto se usa la marca',()=>{
+  const photo = 'data:image/jpeg;base64,/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAACAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAABf/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJ3AJD3/2Q==';
+  assert.equal(wantedPhoto(undefined),null);
+  assert.equal(wantedPhoto(null),null);
+  assert.equal(view({...doc,photo:wantedPhoto(photo)},one).photo,photo);
+  const bytes=Buffer.from(photo.split(',')[1],'base64');
+  bytes.writeUInt16BE(4000,bytes.indexOf(Buffer.from([255,192]))+5);
+  assert.throws(()=>wantedPhoto('data:image/jpeg;base64,'+bytes.toString('base64')));
+});
+test('no admite enlaces, imágenes dañadas, formatos activos ni datos excesivos',()=>{
+  for(const v of ['https://example.org/img','data:image/svg+xml;base64,AAAA','data:image/jpeg;base64,YQ==',
+    'data:image/jpeg;base64,'+'A'.repeat(76000),{}])assert.throws(()=>wantedPhoto(v),{publicStatus:400});
+});
