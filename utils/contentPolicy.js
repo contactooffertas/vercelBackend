@@ -157,7 +157,11 @@ async function blockForbiddenContent(req, res, next) {
   // quiere agregar/quitar de la lista de moderación.
   if (String(req.originalUrl || '').startsWith('/api/admin/search-dictionary/forbidden')) return next();
 
-  const found = await findForbiddenInObjectAsync(req.body);
+  // Do not run the text dictionary against encoded image bytes. The wanted
+  // route validates this field as an inline JPEG before storing it.
+  const body = req.method === 'POST' && /^\/api\/wanted\/?$/.test(req.path)
+    ? { ...req.body, photo: undefined } : req.body;
+  const found = await findForbiddenInObjectAsync(body);
   if (!found) return next();
 
   return res.status(400).json({
