@@ -1,6 +1,8 @@
 const router = require('express').Router();
 const mongoose = require('mongoose');
 const { randomBytes } = require('node:crypto');
+const Product = require('../models/productoModel');
+const { related } = require('../utils/wantedRelated');
 const Business = require('../models/businessModel');
 const Service = require('../models/serviceProviderModel');
 const Category = require('../models/categoryModel');
@@ -58,6 +60,11 @@ async function options() {
     ...trades.filter(Boolean).sort().map(t=>({key:'s:'+t,label:'Servicio · '+t}))
   ];
 }
+function categoriesFor(slug) {
+  const cats = categoryQueryValues(slug);
+  if (slug==='alimentos') cats.push('supermercado');
+  return cats;
+}
 router.get('/options',async(req,res)=>res.json(await options()));
 router.get('/count',async(req,res)=>res.json({count:await req.box.countDocuments({unread:req.uid})}));
 router.get('/',async(req,res)=>{
@@ -93,8 +100,7 @@ router.post('/',async(req,res)=>{
   check(option,'Seleccioná un rubro disponible.');
   const service = option.key.startsWith('s:');
   const slug = option.key.slice(2);
-  const cats = categoryQueryValues(slug);
-  if (slug==='alimentos') cats.push('supermercado');
+  const cats = categoriesFor(slug);
   const rows = await (service
     ? Service.find({...services,...geo,trades:slug}).select('owner displayName')
     : Business.find({...business,...geo,categories:{$in:cats}}).select('owner name')).lean();
@@ -105,7 +111,9 @@ router.post('/',async(req,res)=>{
   const expires = new Date(Date.now()+input.hours*3600000);
   const to = [...names.keys()];
   const _id = randomBytes(12).toString('hex');
-  await req.box.insertOne({_id,nonce,buyer:req.uid,to,names:Object.fromEntries(names),service,
+  // Only the exact storefronts matched at publication, never the buyer's coordinates.
+  const profiles = rows.filter(row=>names.has(String(row.owner))).map(row=>String(row._id));
+  await req.box.insertOne({_id,slug,profiles,nonce,buyer:req.uid,to,names:Object.fromEntries(names),service,
     photo,title,description,budget,label:option.label,km:input.km||0,created,updated:created,
     expires,purge:new Date(+expires+30*day),threads:{},unread:to,closed:false});
   await push(to,_id,'Nuevo pedido · '+option.label,'Abrí el aviso para enviar una propuesta.');
@@ -115,6 +123,25 @@ router.param('id',(req,res,next,id)=>{
   check(validId(id),'Aviso no disponible.',404);
   req.match = {...req.access,_id:id};
   next();
+});
+// Load separately so chat polling does not re-run product matching.
+router.get('/:id/related',async(req,res)=>{
+  const doc = await req.box.findOne({_id:req.params.id,buyer:req.uid},
+    {projection:{buyer:1,to:1,service:1,profiles:1,slug:1,title:1,description:1}});
+  check(doc,'Aviso no disponible.',404);
+  const scope = {owner:{$in:doc.to}};
+  if (doc.profiles) scope._id = {$in:doc.profiles};
+  if (doc.service) {
+    if (doc.slug) scope.trades = doc.slug;
+    const profiles = await Service.find({...scope,...services}).select('owner displayName headline').lean();
+    return res.json(related(doc,profiles,[]));
+  }
+  if (doc.slug) scope.categories = {$in:categoriesFor(doc.slug)};
+  const profiles = await Business.find({...scope,...business}).select('owner name').lean();
+  const products = await Product.find({businessId:{$in:profiles.map(p=>p._id)},
+    blocked:{$ne:true},underReview:{$ne:true},stock:{$gt:0}})
+    .select('businessId name').lean();
+  res.json(related(doc,profiles,products));
 });
 router.get('/:id',async(req,res)=>{
   const doc = await req.box.findOne(req.match);
