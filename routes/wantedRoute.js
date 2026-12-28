@@ -54,10 +54,10 @@ async function limit(req, kind, period, max) {
     {upsert:true,returnDocument:'after', includeResultMetadata:false});
   check(entry.n <= max,'Alcanzaste el límite de envíos. Probá más tarde.',429);
 }
-async function push(ids, id, title, body) {
+async function push(ids, id, title, body, reply) {
   // The durable inbox is authoritative even if a device is offline.
   try {
-    await notifyUsers(ids,{title,body,url:'/busquedas?id='+id,tag:'wanted-'+id,type:'wanted'});
+    await notifyUsers(ids,{title,body,url:'/busquedas?id='+id,tag:'wanted-'+id+(reply?'-'+reply.seller:''),type:'wanted',reply});
   } catch { console.warn('No se pudo enviar push de búsqueda', id); }
 }
 async function options() {
@@ -193,6 +193,7 @@ router.post('/:id/close',async(req,res)=>{
 router.post('/:id/messages',async(req,res)=>{
   const doc = await req.box.findOne(req.match);
   check(doc,'Aviso no disponible.',404);
+  if(req.body?.replyAs) check(req.body.replyAs===req.uid,'Cambió la sesión.',403);
   const mine = doc.buyer===req.uid;
   const seller = mine ? req.body?.seller : req.uid;
   check(validId(seller) && doc.to.includes(seller) && (!mine || doc.threads[seller]?.length),
@@ -213,7 +214,10 @@ router.post('/:id/messages',async(req,res)=>{
     $set:{updated:at},$addToSet:{unread:target}});
   check(result.modifiedCount,'Aviso cerrado, vencido o con 100 mensajes en esta conversación.',409);
   await push([target],doc._id,mine?'El cliente respondió':'Respuesta de '+doc.names[seller],
-    'Tenés un mensaje privado en Estoy buscando.');
+    'Tenés un mensaje privado en Estoy buscando.', {
+      seller, wantedId:doc._id, recipient:target,
+      preview:(price?'$'+price.toLocaleString('es-AR')+' · ':'')+Array.from(text).slice(0,220).join('')
+    });
   res.status(201).json({ok:true});
 });
 router.use((err,req,res,next)=>{

@@ -122,7 +122,7 @@ router.delete("/unsubscribe", auth, async (req, res) => {
 router.post('/fcm/register', auth, async (req, res) => {
   const token = String(req.body.token || '').trim();
   if (token.length < 80) return res.status(400).json({ message: 'Token FCM inválido' });
-  await FcmDevice.findOneAndUpdate({ token }, { user: req.user.id, platform: 'android', active: true, lastSeenAt: new Date() }, { upsert: true, new: true });
+  await FcmDevice.findOneAndUpdate({ token }, { user: req.user.id, platform: 'android', inlineReply: req.body.inlineReply === true, active: true, lastSeenAt: new Date() }, { upsert: true, new: true });
   // FCM registra el dispositivo. Solo el usuario cambia sus preferencias.
   res.json({ ok: true });
 });
@@ -173,41 +173,12 @@ async function notifyBusinessFollowers({
 
     if (!followers.length) return;
 
-    const followerIds = await optedRecipients(followers.map(f=>String(f._id)));
-
-    // Buscar todas las suscripciones push de esos usuarios
-    const subs = await PushSub.find({ user: { $in: followerIds } }).lean();
-
-    if (!subs.length) return;
-
-       const payload = JSON.stringify({
-  title: `🔥 Nueva oferta en ${businessName}`,
-  body: `${productName} ya está disponible. Tocá para verla antes que se agote 👀`,
-  url: `/negocio/${businessId}`,
-  icon: "https://ofert.vercel.app/assets/offerton.jpg",
-  badge: "https://ofert.vercel.app/assets/offerton.jpg",
-  image: productImageUrl, // imagen real del producto (clave para impacto)
-  vibrate: [200, 100, 200],
-  tag: `producto-${businessId}`,
-  renotify: true,
-  requireInteraction: false
-});
-    // Enviar a todos en paralelo, ignorar los que fallen (token expirado, etc.)
-    const sends = subs.map(async (doc) => {
-      try {
-        await webpush.sendNotification(doc.subscription, payload);
-      } catch (err) {
-        // Si el endpoint ya no existe (410 Gone), borrarlo
-        if (err.statusCode === 410 || err.statusCode === 404) {
-          await PushSub.deleteOne({ _id: doc._id });
-        }
-      }
+    await notifyUsers(followers.map(f=>String(f._id)),{
+      title: `🔥 Nueva oferta en ${businessName}`,
+      body: `${productName} ya está disponible. Tocá para verla.`,
+      url: `/negocio/${businessId}`, image:productImageUrl,
+      tag: `producto-${productId || businessId}`, type:'product'
     });
-
-    await Promise.allSettled(sends);
-    console.log(
-      `[Push] Notificaciones enviadas a ${subs.length} dispositivos — negocio: ${businessName}`,
-    );
   } catch (err) {
     console.error("[Push] Error notifyBusinessFollowers:", err);
   }
@@ -228,6 +199,7 @@ async function notifyUsers(userIds, data) {
     icon: data.icon || 'https://www.rosariomarket.com.ar/assets/offerton-192.png',
     badge: 'https://www.rosariomarket.com.ar/assets/offerton-192.png',
     tag: data.tag || 'rm-message', renotify: true, vibrate: [180, 80, 180],
+    image:data.image,
     badgeCount: Number(data.badgeCount || 1), type: data.type || 'general',
   });
   const webResults = await Promise.allSettled(subs.map(async doc => {
@@ -244,18 +216,20 @@ async function notifyUsers(userIds, data) {
     const devices = await FcmDevice.find({ user: { $in: ids }, active: true }).lean();
     const fcmResults = await Promise.allSettled(devices.map(async device => {
       try {
-        // notification + data: Android itself displays the notification when
-        // an OEM suspends the app, while data keeps deep-link and receipt info.
+        const reply = data.reply && String(device.user)===data.reply.recipient ? data.reply : null;
+        const native = device.inlineReply === true;
+        const body = native && reply ? reply.preview : String(data.body || 'Tenés una notificación nueva');
         await messaging.send({
           token: device.token,
-          notification: {
+          notification: native ? undefined : {
             title: String(data.title || 'Rosario Market'),
-            body: String(data.body || 'Tenés una notificación nueva'),
+            body,
             ...(data.image ? { imageUrl: String(data.image) } : {}),
           },
           data: {
             title: String(data.title || 'Rosario Market'),
-            body: String(data.body || 'Tenés una notificación nueva'),
+            body,
+            ...(native && reply ? {wantedId:reply.wantedId,seller:reply.seller,recipient:reply.recipient} : {}),
             url: String(data.url || '/'),
             icon: String(data.icon || ''),
             image: String(data.image || ''),
@@ -267,12 +241,12 @@ async function notifyUsers(userIds, data) {
           },
           android: {
             priority: 'high',
-            ttl: 86400000,
-            notification: {
+            ttl: reply ? 3600000 : 86400000,
+            notification: native ? undefined : {
               channelId: 'rm_notifications_v398',
               icon: 'ic_rm_notification',
               sound: 'default',
-              visibility: 'public',
+              visibility: reply ? 'private' : 'public',
               notificationCount: Math.max(1, Number(data.badgeCount || 1)),
               tag: String(data.messageId || data.tag || ('rm-' + Date.now())),
               defaultVibrateTimings: true,
