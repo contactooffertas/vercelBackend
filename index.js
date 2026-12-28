@@ -93,7 +93,7 @@ app.get('/api/health', async (req, res) => {
 });
 
 // En instancias reutilizadas, esperar la conexión también después de un arranque fallido.
-app.use(['/api/videos','/api/return-mail','/api/tracking','/api/services', '/api/terminos', '/api/elimina-usuario'], async (req, res, next) => {
+app.use(['/api/wanted','/api/videos','/api/return-mail','/api/tracking','/api/services', '/api/terminos', '/api/elimina-usuario'], async (req, res, next) => {
   try {
     await connectDB();
   } catch {
@@ -112,6 +112,7 @@ app.use('/api/auth',            authRoutes);
 app.use('/api/user',            userRoutes);
 app.use('/api/business',        hidePublicRatings, busiRoutes);
 app.use('/api/products',        hidePublicRatings, productRoutes);
+app.use('/api/wanted', require('./routes/wantedRoute'));
 app.use('/api/search',          hidePublicRatings, searchRoutes);
 app.use('/api/cart',            cartRoutes);
 app.use('/api/orders',          orderRoutes);
