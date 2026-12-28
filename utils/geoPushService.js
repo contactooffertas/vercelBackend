@@ -160,7 +160,7 @@ async function notifyProductAudience(args) {
       Business.findById(businessId)
         .select("_id name logo location owner")
         .lean(),
-      Product.findById(productId)
+      Product.findOne({_id:productId,paused:{$ne:true}})
         .select("_id name image price originalPrice discount category stock")
         .lean(),
     ]);

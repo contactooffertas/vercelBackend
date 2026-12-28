@@ -138,7 +138,7 @@ router.get('/:id/related',async(req,res)=>{
   }
   if (doc.slug) scope.categories = {$in:categoriesFor(doc.slug)};
   const profiles = await Business.find({...scope,...business}).select('owner name').lean();
-  const products = await Product.find({businessId:{$in:profiles.map(p=>p._id)},
+  const products = await Product.find({paused:{$ne:true},businessId:{$in:profiles.map(p=>p._id)},
     blocked:{$ne:true},underReview:{$ne:true},stock:{$gt:0}})
     .select('businessId name').lean();
   res.json(related(doc,profiles,products));

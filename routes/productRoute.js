@@ -13,6 +13,7 @@ pushModule.notifyBusinessFollowers = notifyProductAudience;
 
 const {
   // Rutas privadas
+  setProductPause,
   getMyProducts,
   createProduct,
   updateProduct,
@@ -39,6 +40,7 @@ router.get("/",                    getPublicProducts);
 // ===== RUTAS PRIVADAS =====
 router.get("/my-products",         auth, getMyProducts);
 router.post("/",                   auth, upload.single("image"), createProduct);
+router.patch("/:id/pause", auth, setProductPause);
 router.put("/:id",                 auth, upload.single("image"), updateProduct);
 router.delete("/:id",              auth, deleteProduct);
 

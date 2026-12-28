@@ -17,10 +17,12 @@ router.post("/", auth, async (req, res) => {
     const { items, businessId, businessName, businessPhone, total } = req.body;
 
     // ── PASO 1: Verificar y descontar stock de forma atómica ──────────────
+    const reserved = [];
     for (const item of items) {
       const updated = await Prod.findOneAndUpdate(
         {
           _id:   item.product,
+          paused: { $ne:true },
           stock: { $gte: item.quantity },
         },
         { $inc: { stock: -item.quantity } },
@@ -28,10 +30,12 @@ router.post("/", auth, async (req, res) => {
       );
 
       if (!updated) {
+        for(const previous of reserved) await Prod.findByIdAndUpdate(previous.product,{$inc:{stock:previous.quantity}});
         return res.status(400).json({
-          message: `Stock insuficiente para "${item.name}". Verificá la cantidad disponible e intentá de nuevo.`,
+          message: `Producto pausado o stock insuficiente para "${item.name}". Verificá la cantidad disponible e intentá de nuevo.`,
         });
       }
+      reserved.push(item);
     }
 
     // ── PASO 2: Crear la orden (stock ya reservado) ───────────────────────

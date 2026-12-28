@@ -16,7 +16,7 @@ router.use((_req,res,next)=>{
 
 const PRODUCT_POPULATE = {
   path: "items.product",
-  select: "name price originalPrice discount image stock businessId flashOffer",
+  select: "name price originalPrice discount image stock businessId flashOffer paused",
   populate: {
     path: "businessId",
     select: "name city logo phone",
@@ -36,7 +36,7 @@ function formatItems(cartItems) {
     return {
       _id: i._id,
       productId: i.product._id,
-      name: i.product.name,
+      name: i.product.paused ? i.product.name+" (pausado)" : i.product.name,
       price: i.price, // este es el que importa: 52000 si fue flash
       originalPrice: i.originalPrice || i.product.originalPrice || i.product.price,
       discount: i.discount,
@@ -85,6 +85,7 @@ router.post("/add", auth, async (req, res) => {
     const { productId, quantity = 1, affiliateCode } = req.body;
 
     const product = await Product.findById(productId);
+    if (product?.paused) return res.status(409).json({message:"El producto está pausado."});
     if (!product) return res.status(404).json({ message: "Producto no encontrado" });
 
     let cart = await Cart.findOne({ user: req.user.id });
@@ -168,6 +169,7 @@ router.put("/update", auth, async (req, res) => {
     if (!item) return res.status(404).json({ message: "Producto no esta en el carrito" });
 
     const product = await Product.findById(productId);
+    if (product?.paused) return res.status(409).json({message:"El producto está pausado."});
     item.quantity = Math.min(product?.stock || 99, quantity);
     cart.updatedAt = new Date();
     await cart.save();
@@ -214,7 +216,7 @@ router.post("/checkout", auth, async (req, res) => {
 
     const cart = await Cart.findOne({ user: req.user.id }).populate({
       path: "items.product",
-      select: "name price discount stock businessId",
+      select: "name price discount stock businessId paused",
       populate: { path: "businessId", select: "name phone owner" },
     });
 
@@ -222,6 +224,8 @@ router.post("/checkout", auth, async (req, res) => {
       return res.status(400).json({ message: "El carrito esta vacio" });
     }
 
+    const unavailable = cart.items.find(item=>!item.product || item.product.paused);
+    if(unavailable) return res.status(409).json({message:"Quitá del carrito el producto no disponible: "+(unavailable.product?.name || "producto eliminado")});
     // ── DEBUG: qué trae el carrito justo antes de procesar el checkout ──────
     console.log("[DEBUG cart/checkout] items del cart al iniciar checkout:", cart.items.map(i => ({
       product: i.product?._id?.toString(),
@@ -231,7 +235,7 @@ router.post("/checkout", auth, async (req, res) => {
 
     for (const i of cart.items) {
       const updated = await Product.findOneAndUpdate(
-        { _id: i.product._id, stock: { $gte: i.quantity } },
+        { _id: i.product._id, paused:{$ne:true}, stock: { $gte: i.quantity } },
         { $inc: { stock: -i.quantity } },
         { new: true }
       );
@@ -272,7 +276,7 @@ router.post("/checkout", auth, async (req, res) => {
 
       groupsByBusiness[bizId].items.push({
         product: i.product._id,
-        name: i.product.name,
+        name: i.product.paused ? i.product.name+" (pausado)" : i.product.name,
         price: unitPrice,
         quantity: i.quantity,
         affiliateCode: i.affiliateCode || null,

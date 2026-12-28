@@ -162,6 +162,16 @@ function normalizeFlashOfferList(list) {
 // RUTAS PRIVADAS
 // ─────────────────────────────────────────────
 
+const changePause = require('../utils/productPause');
+exports.setProductPause = async (req,res) => {
+  try {
+    const {status,...result}=await changePause(Product,Business,req.user.id,req.params.id,req.body?.paused);
+    return res.status(status).json(result);
+  } catch {
+    return res.status(500).json({message:'No se pudo actualizar la publicación. Volvé a intentar.'});
+  }
+};
+
 exports.getMyProducts = async (req, res) => {
   try {
     const business = await Business.findOne({ owner: req.user.id });
@@ -221,7 +231,7 @@ exports.createProduct = async (req, res) => {
     }
 
     const newProduct = await Product.create({
-      ...rest,
+      name: rest.name, description: rest.description, paused:false,
       category:       categoryValidation.category,
       price:          parseFloat(price),
       originalPrice:  originalPrice ? parseFloat(originalPrice) : null,
@@ -316,8 +326,8 @@ exports.updateProduct = async (req, res) => {
     }
 
     // Nunca permitir que el vendedor se desbloquee a sí mismo vía este endpoint
-    const { blocked, blockedReason, removeImage, ...safeRest } = rest;
-    Object.assign(product, safeRest);
+    if (rest.name !== undefined) product.name = rest.name;
+    if (rest.description !== undefined) product.description = rest.description;
     product.category = categoryValidation.category;
 
     if (product.businessId) {
@@ -342,9 +352,8 @@ exports.updateProduct = async (req, res) => {
 
 exports.deleteProduct = async (req, res) => {
   try {
-    const product = await Product.findById(req.params.id);
+    const product = await Product.findOneAndDelete({_id:req.params.id,user:req.user.id});
     if (!product) return res.status(404).json({ message: "Producto no encontrado" });
-    await Product.findByIdAndDelete(req.params.id);
     await safeCloudinaryDestroy(product.imagePublicId);
     res.json({ message: "Producto eliminado" });
   } catch (err) {
@@ -377,6 +386,7 @@ exports.setFlashOffer = async (req, res) => {
       return res.json(normalizeFlashOffer(product.toObject()));
     }
 
+    if (product.paused) return res.status(409).json({message:"Reactivá el producto antes de iniciar una oferta flash."});
     const hoursNum = parseFloat(hours);
     const discountNum = parseFloat(discount);
 
@@ -517,6 +527,7 @@ exports.getFeaturedProducts = async (req, res) => {
       : {};
 
     const featuredIndividual = await Product.find({
+        paused: { $ne: true },
       featuredPaid:  true,
       featuredUntil: { $gte: now },
       blocked:       { $ne: true },
@@ -538,6 +549,7 @@ exports.getFeaturedProducts = async (req, res) => {
 
     if (featuredBizIds.length) {
       const allBizProducts = await Product.find({
+        paused: { $ne: true },
         businessId: { $in: featuredBizIds },
         _id:        { $nin: [...featuredIndividualIds] },
         blocked:    { $ne: true },
@@ -585,6 +597,7 @@ exports.getFeaturedProducts = async (req, res) => {
     let organicForMix = [];
     if (allFeatured.length > 0) {
       const organicRaw = await Product.find({
+        paused: { $ne: true },
         _id:          { $nin: [...excludeIds] },
         featuredPaid: { $ne: true },
         blocked:      { $ne: true },
@@ -631,6 +644,7 @@ exports.getFeaturedProducts = async (req, res) => {
 
 function buildOrganicQuery(excludeIds, category, search, businessId) {
   const query = {
+    paused: { $ne: true },
     blocked: { $ne: true },
   };
   if (excludeIds?.length) query._id = { $nin: excludeIds };
@@ -749,7 +763,7 @@ exports.getFeaturedBusinesses = async (req, res) => {
 exports.getPublicStats = async (req, res) => {
   try {
     const [totalProducts, totalBusinesses] = await Promise.all([
-      Product.countDocuments({ blocked: { $ne: true } }),
+      Product.countDocuments({ paused: { $ne: true }, blocked: { $ne: true } }),
       Business.countDocuments({ blocked: { $ne: true } }),
     ]);
     res.json({ totalProducts, totalBusinesses });
@@ -790,7 +804,7 @@ exports.getProductShareCard = async (req, res) => {
       return res.redirect(302, FRONTEND_URL);
     }
 
-    const product = await Product.findById(id)
+    const product = await Product.findOne({_id:id,paused:{$ne:true}})
       .populate("businessId", "name city logo verified")
       .lean();
 

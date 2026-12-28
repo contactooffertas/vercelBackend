@@ -451,6 +451,7 @@ exports.getNearbyBusinesses = async (req, res) => {
       if (escapedTerms.length) {
         const termRegex = new RegExp(escapedTerms.join("|"), "i");
         const products = await Product.find({
+          paused: { $ne: true },
           blocked: { $ne: true },
           $or: [
             { name: termRegex },

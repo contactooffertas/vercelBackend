@@ -16,7 +16,7 @@ async function lookup(q, suggest=false) {
         .select(shopFields).limit(cap).lean().maxTimeMS(1600),
       Service.find({active:true,blocked:false,...filter(query,['displayName','trades','headline'],fuzzy)})
         .select('displayName trades headline').limit(cap).lean().maxTimeMS(1600),
-      Product.find({blocked:{$ne:true},underReview:{$ne:true},stock:{$gt:0},
+      Product.find({paused:{$ne:true},blocked:{$ne:true},underReview:{$ne:true},stock:{$gt:0},
         ...filter(query,['name','category','description'],fuzzy)})
         .select('-adminNote -reviewNote -blockedReason')
         .limit(cap).populate('businessId',shopFields).lean().maxTimeMS(1600)
@@ -34,7 +34,7 @@ async function lookup(q, suggest=false) {
         return [{businessId:shop._id,...filter(remaining,['name','description','category'])}];
       });
       if(clauses.length){
-        const extra=await Product.find({blocked:{$ne:true},underReview:{$ne:true},stock:{$gt:0},$or:clauses})
+        const extra=await Product.find({paused:{$ne:true},blocked:{$ne:true},underReview:{$ne:true},stock:{$gt:0},$or:clauses})
           .select('-adminNote -reviewNote -blockedReason').limit(100)
           .populate('businessId',shopFields).lean().maxTimeMS(1200);
         const seen=new Set(items.map(p=>String(p._id)));

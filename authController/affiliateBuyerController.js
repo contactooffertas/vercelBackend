@@ -102,7 +102,7 @@ exports.getAvailableStores = async (req, res) => {
         },
       },
       { $unwind: '$productDoc' },
-      { $match: { 'productDoc.blocked': { $ne: true } } },
+      { $match: { 'productDoc.blocked': { $ne: true }, 'productDoc.paused': { $ne: true } } },
       {
         $group: {
           _id: '$seller',
@@ -200,6 +200,7 @@ exports.getStoreProducts = async (req, res) => {
     const filter = { active: true, seller: sellerId };
     if (search) {
       const matchingProducts = await Product.find({
+        paused: { $ne: true },
         name: { $regex: search, $options: 'i' },
         blocked: { $ne: true },
       }).select('_id').lean();
@@ -211,7 +212,7 @@ exports.getStoreProducts = async (req, res) => {
     const safePage = Math.min(page, totalPages);
 
     const offers = await AffiliateOffer.find(filter)
-      .populate('product', 'name image price category')
+      .populate({path:'product',select:'name image price category',match:{paused:{$ne:true},blocked:{$ne:true}}})
       .sort({ createdAt: -1 })
       .skip((safePage - 1) * limit)
       .limit(limit)

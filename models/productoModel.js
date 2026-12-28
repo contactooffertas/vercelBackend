@@ -40,6 +40,7 @@ const productoSchema = new mongoose.Schema(
     },
 
     // ── Moderación / Reportes ────────────────────────────────────────
+    paused: { type: Boolean, default: false },
     blocked:       { type: Boolean, default: false },
     blockedReason: { type: String,  default: "" },
     blockType:     { type: String,  enum: ["temp", "permanent"], default: "temp" },
