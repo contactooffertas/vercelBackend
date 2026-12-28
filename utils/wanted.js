@@ -66,4 +66,10 @@ function view(doc, uid) {
     open: !closed && doc.expires > new Date(), unread: doc.unread.includes(uid),
     count: mine ? doc.to.length : undefined, threads };
 }
-module.exports = { wantedPhoto, validId, check, clean, amount, area, recipients, view };
+async function deleteClosed(box,id,uid) {
+  check(validId(id) && validId(uid),'Aviso no disponible.',404);
+  // Check ownership and closure in the same write, including for direct API calls.
+  const result = await box.deleteOne({_id:id,buyer:uid,closed:true});
+  check(result.deletedCount===1,'Solo podés borrar avisos propios que ya estén cerrados.',409);
+}
+module.exports = { deleteClosed, wantedPhoto, validId, check, clean, amount, area, recipients, view };

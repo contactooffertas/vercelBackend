@@ -9,7 +9,7 @@ const Category = require('../models/categoryModel');
 const User = require('../models/userModel');
 const { notifyUsers } = require('./pushRoute');
 const { MARKET_CATEGORIES, categoryQueryValues } = require('../utils/categories');
-const { wantedPhoto, validId, check, clean, amount, area, recipients, view } = require('../utils/wanted');
+const { deleteClosed, wantedPhoto, validId, check, clean, amount, area, recipients, view } = require('../utils/wanted');
 
 const day = 86400000;
 const business = {blocked:{$ne:true}, suspended:{$ne:true}};
@@ -152,6 +152,11 @@ router.post('/:id/read',async(req,res)=>{
   const updated = new Date(req.body?.updated);
   check(Number.isFinite(+updated),'Fecha inválida.');
   await req.box.updateOne({...req.match,updated},{$pull:{unread:req.uid}});
+  res.json({ok:true});
+});
+router.post('/:id/delete',async(req,res)=>{
+  check(req.body?.confirm===true,'Confirmá el borrado del aviso.');
+  await deleteClosed(req.box,req.params.id,req.uid);
   res.json({ok:true});
 });
 router.post('/:id/close',async(req,res)=>{

@@ -52,3 +52,20 @@ test('no admite enlaces, imágenes dañadas, formatos activos ni datos excesivos
   for(const v of ['https://example.org/img','data:image/svg+xml;base64,AAAA','data:image/jpeg;base64,YQ==',
     'data:image/jpeg;base64,'+'A'.repeat(76000),{}])assert.throws(()=>wantedPhoto(v),{publicStatus:400});
 });
+test('borrado exclusivo del creador, con cierre previo y sin duplicados',async()=>{
+  const {deleteClosed}=require('../utils/wanted');
+  const id='e'.repeat(24);
+  let item={_id:id,buyer,closed:false};
+  const box={async deleteOne(query){
+    if(!item || !Object.entries(query).every(([k,v])=>item[k]===v))return {deletedCount:0};
+    item=null;
+    return {deletedCount:1};
+  }};
+  await assert.rejects(deleteClosed(box,id,buyer),{publicStatus:409});
+  item.closed=true;
+  await assert.rejects(deleteClosed(box,id,one),{publicStatus:409});
+  await assert.rejects(deleteClosed(box,'bad',buyer),{publicStatus:404});
+  await deleteClosed(box,id,buyer);
+  assert.equal(item,null);
+  await assert.rejects(deleteClosed(box,id,buyer),{publicStatus:409});
+});
