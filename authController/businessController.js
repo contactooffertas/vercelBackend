@@ -146,7 +146,11 @@ exports.upsertBusiness = async (req, res) => {
       return res.status(error.status || 400).json({message:error.message});
     }
     let logoUrl, logoPublicId;
-    if (req.file) {
+    if (official) {
+      // Marca institucional fija: no subir ni destruir imágenes de Cloudinary.
+      if (req.file?.path) fs.unlink(req.file.path,()=>{});
+      logoUrl = OFFICIAL_LOGO;
+    } else if (req.file) {
       const existing = await Business.findOne({ owner: req.user.id });
       if (existing?.logoPublicId) await cloudinary.uploader.destroy(existing.logoPublicId);
       const result = await cloudinary.uploader.upload(req.file.path, {
@@ -195,7 +199,7 @@ exports.upsertBusiness = async (req, res) => {
       name: businessName, description: req.body.description,
       city: req.body.city, phone, address, location, categories,
       owner: req.user.id,
-      ...(logoUrl && { logo: logoUrl, logoPublicId }),
+      ...(official ? {logo:OFFICIAL_LOGO} : logoUrl ? {logo:logoUrl,logoPublicId} : {}),
     };
 
     // Para la cuenta oficial, reutilizar su negocio existente; si aún no tiene,
@@ -674,15 +678,15 @@ exports.resolveBusinessAppeal = async (req, res) => {
 
 
 const { isSafeHttpsUrl, paymentMode } = require("../utils/externalPayment");
-const { isAdminCommerceId, OFFICIAL_NAME, resolveBusinessName, getOfficialBusiness } = require("../utils/adminCommerce");
+const { isAdminCommerceId, OFFICIAL_NAME, OFFICIAL_LOGO, OFFICIAL_BRANDING, resolveBusinessName, getOfficialBusiness } = require("../utils/adminCommerce");
 
 exports.getAdminCommerceCapability = async (req,res) => {
   try {
     const enabled = await isAdminCommerceId(req.user.id);
-    const business = enabled ? await Business.findOne({owner:req.user.id}).sort({_id:1}).select("_id name").lean() : null;
-    // Migración idempotente del nombre de su negocio existente, solo al autenticar
+    const business = enabled ? await Business.findOne({owner:req.user.id}).sort({_id:1}).select("_id name logo").lean() : null;
+    // Migración idempotente del nombre y logotipo de su negocio existente, solo al autenticar
     // la cuenta autorizada. No se crea un comercio sin los datos de alta.
-    if (business && business.name !== OFFICIAL_NAME) await Business.updateOne({_id:business._id,owner:req.user.id},{$set:{name:OFFICIAL_NAME}});
+    if (business && (business.name !== OFFICIAL_NAME || business.logo !== OFFICIAL_LOGO)) await Business.updateOne({_id:business._id,owner:req.user.id},{$set:OFFICIAL_BRANDING});
     res.set("Cache-Control","no-store").json({enabled,businessId:business ? String(business._id) : null,officialName:enabled?OFFICIAL_NAME:null});
   } catch { res.status(503).json({message:"No se pudo comprobar la cuenta."}); }
 };

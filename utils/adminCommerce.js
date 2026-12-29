@@ -1,6 +1,8 @@
 // La excepción comercial se concede exclusivamente a una cuenta verificada y administradora.
 const EMAIL = "gjoaquinreynoso@gmail.com";
 const OFFICIAL_NAME = "Rosario Market - Oficial";
+const OFFICIAL_LOGO = "https://www.rosariomarket.com.ar/assets/navbarbolsa.png";
+const OFFICIAL_BRANDING = Object.freeze({name:OFFICIAL_NAME,logo:OFFICIAL_LOGO});
 const RESERVED_NAME_MESSAGE = "Este nombre está reservado exclusivamente para la cuenta oficial de Rosario Market.";
 // Quita acentos, símbolos, espacios invisibles y variantes tipográficas comunes.
 // No se usa el nombre como prueba de identidad: la cuenta se comprueba en MongoDB.
@@ -30,13 +32,13 @@ async function getOfficialBusiness() {
   const account = await require("../models/userModel").findOne(accountFilter).select("_id").lean();
   if (!account) return null;
   const business = await require("../models/businessModel").findOne({owner:account._id}).sort({_id:1}).select("_id owner name logo blocked suspended").lean();
-  return business && !business.blocked && !business.suspended ? business : null;
+  return business && !business.blocked && !business.suspended ? {...business,...OFFICIAL_BRANDING} : null;
 }
 async function ensureOfficialBusinessName() {
   const account = await require("../models/userModel").findOne(accountFilter).select("_id").lean();
   if (!account) return;
   const Business = require("../models/businessModel");
-  const existing = await Business.findOne({owner:account._id}).sort({_id:1}).select("_id name").lean();
-  if (existing && existing.name !== OFFICIAL_NAME) await Business.updateOne({_id:existing._id,owner:account._id},{$set:{name:OFFICIAL_NAME}});
+  const existing = await Business.findOne({owner:account._id}).sort({_id:1}).select("_id name logo").lean();
+  if (existing && (existing.name !== OFFICIAL_NAME || existing.logo !== OFFICIAL_LOGO)) await Business.updateOne({_id:existing._id,owner:account._id},{$set:OFFICIAL_BRANDING});
 }
-module.exports = { ensureOfficialBusinessName, accountFilter, isAdminCommerceAccount, isAdminCommerceId, OFFICIAL_NAME, RESERVED_NAME_MESSAGE, isReservedBusinessName, resolveBusinessName, getOfficialBusiness };
+module.exports = { ensureOfficialBusinessName, accountFilter, isAdminCommerceAccount, isAdminCommerceId, OFFICIAL_NAME, OFFICIAL_LOGO, OFFICIAL_BRANDING, RESERVED_NAME_MESSAGE, isReservedBusinessName, resolveBusinessName, getOfficialBusiness };
