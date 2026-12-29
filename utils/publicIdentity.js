@@ -45,7 +45,7 @@ async function claimName({kind,owner,current,name}) {
       const existing=await collection.findOne({_id:key});
       // An abandoned provisional reservation can be reclaimed only if the
       // name is not present on ANY listing and no recent writer holds it.
-      if(attempt===0&&existing&&new Date(existing.touchedAt).getTime()<Date.now()-15*60*1000&&!(await matchingListings(key)).length){
+      if(attempt===0&&existing&&new Date(existing.touchedAt).getTime()<Date.now()-15*60*1000&&(await matchingListings(key)).every(row=>sameListing(row,kind,current))){
         await collection.deleteOne({_id:key,claimId:existing.claimId,touchedAt:existing.touchedAt});
         continue;
       }
