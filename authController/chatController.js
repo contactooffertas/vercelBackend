@@ -211,10 +211,10 @@ exports.getPendingDelivery = async (req,res) => {
   try {
     const me=req.user?._id || req.user?.id;
     if(!me)return res.sendStatus(401);
-    const since=new Date(Date.now()-86400000);
+    const since=new Date(Date.now()-7*86400000);
     const convs=await Conversation.find({participants:me,deletedBy:{$nin:[me]},isBlocked:{$ne:true},'blockedUsers.0':{$exists:false}})
       .select('_id kind name clearedAtBy').lean();
-    if(!convs.length)return res.json({messages:[]});
+    if(!convs.length)return res.json({messages:[],badgeCount:0,unreadMessageIds:[]});
     const byId=new Map(convs.map(c=>[String(c._id),c]));
     const scopes=convs.map(c=>{
       const cleared=clearedAtFor(c,me);
@@ -223,12 +223,16 @@ exports.getPendingDelivery = async (req,res) => {
     const filter={$and:[{$or:scopes},{$or:[{expiresAt:null},{expiresAt:{$gt:new Date()}}]}],sender:{$ne:me},deletedBy:{$nin:[me]},readBy:{$nin:[me]},deliveredBy:{$nin:[me]}};
     const messages=await Message.find(filter).populate('sender','name').sort({createdAt:1,_id:1}).limit(50).lean();
     const {deliveredBy:pendingOnly,...unreadFilter}=filter;
-    const count=await Message.countDocuments(unreadFilter);
+    // Badge includes older unread messages; recovery window only limits alerts.
+    const totalScopes=convs.map(c=>{const cleared=clearedAtFor(c,me);return {conversation:c._id,...(cleared?{createdAt:{$gt:cleared}}:{})}});
+    const totalFilter={...unreadFilter,$and:[{$or:totalScopes},filter.$and[1]]};
+    const count=await Message.countDocuments(totalFilter);
+    const unreadIds=req.nativeDevice?await Message.find(totalFilter).select('_id').sort({createdAt:-1}).limit(500).lean():null;
     res.set('Cache-Control','no-store');
-    res.json({messages:messages.map(m=>{
+    res.json({badgeCount:count,...(unreadIds?{unreadMessageIds:unreadIds.map(m=>String(m._id))}:{}),messages:messages.map(m=>{
       const c=byId.get(String(m.conversation));
       const sender=m.sender?.name||'Rosario Market';
-      return {type:c?.kind==='group'?'group_message':'chat_message',title:c?.kind==='group'?String(c.name||'Grupo')+' · '+sender:'Mensaje de '+sender,body:Array.from(m.text||'Te enviaron una imagen').slice(0,280).join(''),conversationId:String(m.conversation),messageId:String(m._id),recipient:String(me),url:'/chatpage?conversationId='+m.conversation,badgeCount:Math.max(1,count)};
+      return {type:c?.kind==='group'?'group_message':'chat_message',title:c?.kind==='group'?String(c.name||'Grupo')+' · '+sender:'Mensaje de '+sender,body:Array.from(m.text||'Te enviaron una imagen').slice(0,280).join(''),conversationId:String(m.conversation),messageId:String(m._id),recipient:String(me),url:'/chatpage?conversationId='+m.conversation,badgeCount:Math.max(1,count),...(req.nativeDevice?require('../utils/chatDeliveryProof').issue(req.nativeDevice._id,me,m._id):{})};
     })});
   }catch(err){console.error('[chat pending delivery]',err.message);res.status(500).json({error:'No se pudo sincronizar mensajes pendientes'});}
 };
@@ -476,30 +480,51 @@ exports.editMessage = async (req, res) => {
 };
 
 // ─── POST /api/chat/messages/:id/delivered ───────────────────────────────────
-exports.markDelivered = async (req, res) => {
-  try {
-    const me = req.user?._id || req.user?.id;
-    const msg = await Message.findById(req.params.id);
-    if (!msg) return res.status(404).json({ error: 'Mensaje no encontrado' });
-    const conv = await Conversation.findOne({ _id: msg.conversation, participants: me });
-    if (!conv) return res.status(403).json({ error: 'Sin acceso' });
-    if (String(msg.sender) !== String(me)) {
-      await Message.updateOne({ _id: msg._id }, { $addToSet: { deliveredBy: me } });
-      const io = req.app.get('io');
-      conv.participants.forEach(pid => io?.to(`user_${pid.toString()}`).emit('message_delivered', {
-        messageId: String(msg._id),
-        conversationId: String(msg.conversation),
-        userId: String(me),
+// A recipient can acknowledge receipt from an authenticated browser/app, or
+// from a signed one-message FCM proof even if the web session has expired.
+async function persistDelivery(req,res,me,id){
+  const msg=await Message.findById(id);
+  if(!msg)return res.status(404).json({error:'Mensaje no encontrado'});
+  const conv=await Conversation.findOne({_id:msg.conversation,participants:me});
+  if(!conv)return res.status(403).json({error:'Sin acceso'});
+  if(String(msg.sender)!==String(me)){
+    const update=await Message.updateOne({_id:msg._id,deliveredBy:{$ne:me}},{$addToSet:{deliveredBy:me}});
+    if(update?.modifiedCount){
+      const io=req.app.get('io');
+      conv.participants.forEach(pid=>io?.to(`user_${String(pid)}`).emit('message_delivered',{
+        messageId:String(msg._id),conversationId:String(msg.conversation),userId:String(me)
       }));
     }
-    res.json({ ok: true });
-  } catch (err) {
-    console.error('[chat] delivered:', err);
-    res.status(500).json({ error: 'No se pudo confirmar la entrega' });
   }
+  return res.json({ok:true});
+}
+exports.markDelivered=async(req,res)=>{
+  try{
+    return await persistDelivery(req,res,req.user?._id||req.user?.id,req.params.id);
+  }catch(err){console.error('[chat delivered]',err.message);res.status(500).json({error:'No se pudo confirmar la entrega'});}
+};
+exports.confirmPushDelivery=async(req,res)=>{
+  try{
+    const proof=req.body||{};
+    if(!require('../utils/chatDeliveryProof').verify(proof))return res.sendStatus(403);
+    const active=await require('../models/fcmDeviceModel').exists({_id:proof.deviceId,user:proof.recipient,active:true});
+    if(!active)return res.sendStatus(403);
+    return await persistDelivery(req,res,proof.recipient,proof.messageId);
+  }catch(err){console.error('[chat push delivery]',err.message);res.sendStatus(500);}
 };
 
 // ─── POST /api/chat/conversations/:id/read ───────────────────────────────────
+exports.confirmWebDelivery=async(req,res)=>{
+  try{
+    const p=req.body||{};
+    if(!require('../utils/webDeliveryProof').verify(p))return res.sendStatus(403);
+    const dedicated=await require('../utils/chatBrowserRegistration').collection().findOne({_id:p.endpoint});
+    const active=dedicated?String(dedicated.user)===p.recipient:
+      await require('../models/pushsuscriptionmodel').exists({'subscription.endpoint':p.endpoint,user:p.recipient});
+    if(!active)return res.sendStatus(403);
+    return await persistDelivery(req,res,p.recipient,p.messageId);
+  }catch(err){console.error('[web push delivery]',err.message);res.sendStatus(500);}
+};
 exports.markAsRead = async (req, res) => {
   try {
     const me     = req.user?._id || req.user?.id;
@@ -508,15 +533,22 @@ exports.markAsRead = async (req, res) => {
     const conv = await Conversation.findOne({ _id: convId, participants: me });
     if (!conv) return res.status(404).json({ error: 'Conversación no encontrada' });
 
+    // New clients confirm the exact messages rendered, never a later message
+    // that arrived between the history request and the read acknowledgement.
+    const ids=req.body?.messageIds;
+    if(ids!==undefined&&(!Array.isArray(ids)||ids.length>100||ids.some(id=>typeof id!=='string'||!/^[a-f0-9]{24}$/i.test(id))))return res.sendStatus(400);
+    const cleared=clearedAtFor(conv,me);
     await Message.updateMany(
-      { conversation: convId, readBy: { $nin: [me] } },
+      { conversation: convId, sender:{$ne:me}, readBy: { $nin: [me] },deletedBy:{$nin:[me]},
+        ...(cleared?{createdAt:{$gt:cleared}}:{}),...(ids?{_id:{$in:ids}}:{}),
+        $or:[{expiresAt:null},{expiresAt:{$gt:new Date()}}] },
       { $addToSet: { readBy: me, deliveredBy: me } }
     );
 
     const io = req.app.get('io');
     if (io) {
       conv.participants.forEach(pid => {
-        io.to(`user_${pid.toString()}`).emit('messages_read', { conversationId: convId, readerId:String(me) });
+        io.to(`user_${pid.toString()}`).emit('messages_read', { conversationId: convId, readerId:String(me),...(ids?{messageIds:ids}:{}) });
       });
     }
 

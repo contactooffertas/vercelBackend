@@ -30,6 +30,16 @@ router.get('/following-businesses', auth, async (req, res) => {
   }
 });
 
+// Native access is restricted to the minimal geofence data, not the profile.
+router.get('/native-geofences', require('../utils/nativeDeviceAccess').authenticate, async(req,res)=>{
+  try{
+    const user=await User.findById(req.user.id).select('followingBusinesses')
+      .populate('followingBusinesses','name location.coordinates').lean();
+    res.set('Cache-Control','no-store');
+    res.json(user?.followingBusinesses||[]);
+  }catch(err){res.sendStatus(500);}
+});
+
 router.get('/favorite-businesses', auth, async (req, res) => {
   try {
     const user = await User.findById(req.user.id).select('favoriteBusinesses')
@@ -42,3 +52,4 @@ router.get('/favorite-businesses', auth, async (req, res) => {
 });
 
 module.exports = router;
+

@@ -8,7 +8,10 @@ const fcmDeviceSchema = new mongoose.Schema({
   receipts: { type: [String], default: [] },
   inlineReply: { type: Boolean, default: false },
   active: { type: Boolean, default: true },
+  recoveryKeyHash: { type: String, index: true, select: false },
+  recoveryExpiresAt: { type: Date },
   lastSeenAt: { type: Date, default: Date.now },
 }, { timestamps: true });
 
 module.exports = mongoose.model('FcmDevice', fcmDeviceSchema);
+

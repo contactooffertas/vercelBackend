@@ -6,6 +6,7 @@ const webpush = require("web-push");
 const PushSub = require("../models/pushsuscriptionmodel");
 const User = require("../models/userModel");
 const FcmDevice = require('../models/fcmDeviceModel');
+const nativeAccess=require('../utils/nativeDeviceAccess');
 
 function firebaseMessaging() {
   try {
@@ -128,13 +129,42 @@ router.post('/fcm/receipt', auth, async (req,res)=>{
 });
 
 router.post('/fcm/register', auth, async (req, res) => {
-  const token = String(req.body.token || '').trim();
-  if (token.length < 80) return res.status(400).json({ message: 'Token FCM inválido' });
-  await FcmDevice.findOneAndUpdate({ token }, { user: req.user.id, platform: 'android', inlineReply: req.body.inlineReply === true, pushReceipt: req.body.pushReceipt === true, active: true, lastSeenAt: new Date() }, { upsert: true, new: true });
-  // FCM registra el dispositivo. Solo el usuario cambia sus preferencias.
-  res.json({ ok: true });
+  try {
+    const token = String(req.body.token || '').trim();
+    if (token.length < 80 || token.length > 4096) return res.sendStatus(400);
+    const key=req.body.recoveryKey;
+    if(key!==undefined&&!nativeAccess.validKey(key))return res.sendStatus(400);
+    const fields={user:req.user.id, platform:'android',inlineReply:req.body.inlineReply===true,
+      pushReceipt:req.body.pushReceipt===true,active:true,lastSeenAt:new Date()};
+    if(key) {
+      fields.recoveryKeyHash=nativeAccess.keyHash(key);
+      fields.recoveryExpiresAt=new Date(Date.now()+nativeAccess.MAX_AGE);
+    }
+    const update={$set:fields,...(!key?{$unset:{recoveryKeyHash:1,recoveryExpiresAt:1}}:{})};
+    await FcmDevice.findOneAndUpdate({token},update,{upsert:true,new:true});
+    if(key) await FcmDevice.deleteMany({user:req.user.id,recoveryKeyHash:fields.recoveryKeyHash,token:{$ne:token}});
+    res.json({ok:true});
+  }catch(err){console.error('[fcm register]',err.message);res.sendStatus(500);}
 });
 
+// Renewal only rotates a token on the authenticated device's own registration.
+router.post('/fcm/native-renew',nativeAccess.authenticate,async(req,res)=>{
+  try{
+    const token=String(req.body.token||'').trim();
+    if(token.length<80||token.length>4096)return res.sendStatus(400);
+    const owner=await FcmDevice.findOne({token}).select('_id').lean();
+    if(owner&&String(owner._id)!==String(req.nativeDevice._id))return res.sendStatus(409);
+    const filter={_id:req.nativeDevice._id,...nativeAccess.deviceFilter(req.get('X-RM-Device-Key'),req.user.id)};
+    const result=await FcmDevice.updateOne(filter,{$set:{token,lastSeenAt:new Date()}});
+    return res.sendStatus(result.matchedCount?204:401);
+  }catch(err){return res.sendStatus(err.code===11000?409:500);}
+});
+router.delete('/fcm/native-unregister',nativeAccess.authenticate,async(req,res)=>{
+  try{
+    await FcmDevice.deleteOne({_id:req.nativeDevice._id,...nativeAccess.deviceFilter(req.get('X-RM-Device-Key'),req.user.id)});
+    res.sendStatus(204);
+  }catch(err){res.sendStatus(500);}
+});
 router.delete('/fcm/unregister', auth, async (req, res) => {
   const token = String(req.body.token || '').trim();
   await FcmDevice.deleteOne({ token, user: req.user.id }); res.json({ ok: true });
@@ -226,7 +256,7 @@ async function notifyUsers(userIds, data) {
         const reply = data.reply && String(device.user)===data.reply.recipient ? data.reply : null;
         const chat = ['chat_message','group_message'].includes(data.type) && !!data.conversationId;
         // Let Android display non-interactive alerts without starting our process.
-        const native = device.inlineReply === true && (chat || !!reply);
+        const native = device.inlineReply === true && (chat || !!reply || !!device.recoveryExpiresAt);
         const body = Array.from(native && reply ? reply.preview : String(data.body || 'Tenés una notificación nueva')).slice(0,280).join('');
         const title = Array.from(String(data.title || 'Rosario Market')).slice(0,90).join('');
         const receipt = native && device.pushReceipt ? require('node:crypto').randomBytes(16).toString('hex') : '';
@@ -241,7 +271,7 @@ async function notifyUsers(userIds, data) {
             title,
             body,
             ...(receipt ? {receipt} : {}),
-            ...(native && chat ? {recipient:String(device.user)} : {}),
+            recipient:String(device.user),
             ...(native && reply ? {wantedId:reply.wantedId,seller:reply.seller,recipient:reply.recipient} : {}),
             url: String(data.url || '/'),
             icon: '',
@@ -254,7 +284,7 @@ async function notifyUsers(userIds, data) {
           },
           android: {
             priority: 'high',
-            ttl: receipt ? 5000 : reply ? 3600000 : 86400000,
+            ttl: 86400000,
             notification: native ? undefined : {
               channelId: 'rm_notifications_v398',
               icon: 'ic_rm_notification',
@@ -267,36 +297,7 @@ async function notifyUsers(userIds, data) {
           },
         };
         await messaging.send(packet);
-        if (receipt) {
-          // Use the same Android tag as the interactive notification on a late receipt.
-          const missing = async () => FcmDevice.exists({_id:device._id,token:device.token,
-            user:device.user,active:true,pushReceipt:true,receipts:{$ne:receipt}});
-          await new Promise(resolve=>setTimeout(resolve,1200));
-          if (await missing()) {
-            await new Promise(resolve=>setTimeout(resolve,4300));
-            if (await missing()) {
-              await messaging.send({
-                token:device.token,
-                notification:{title:'Rosario Market',body:'Tenés un mensaje nuevo. Tocá para abrir la conversación.'},
-                data:{...packet.data,backup:'1',body:'Tenés un mensaje nuevo.'},
-                android:{priority:'high',ttl:3600000,notification:{
-                  channelId:'rm_notifications_v398',icon:'ic_rm_notification',tag:receipt,
-                  sound:'default',visibility:'private',defaultVibrateTimings:true
-                }}
-              });
-            }
-          }
-        }
-
-        // FCM accepted the notification for this recipient. Persist delivery
-        // so the sender sees two ticks without waiting for the receiver to open.
-        if (data.messageId) {
-          const { Message } = require('../models/chatModel');
-          await Message.updateOne(
-            { _id: data.messageId },
-            { $addToSet: { deliveredBy: device.user } },
-          );
-        }
+        // Acceptance by Firebase is not a delivery acknowledgement.
         return true;
       } catch (err) {
         console.error('[FCM send]', {
@@ -315,3 +316,4 @@ async function notifyUsers(userIds, data) {
 }
 
 module.exports = { router, notifyBusinessFollowers, notifyUsers };
+

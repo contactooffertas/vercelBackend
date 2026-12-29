@@ -4,6 +4,8 @@ const webpush = require('web-push');
 const PushSub = require('../models/pushsuscriptionmodel');
 const FcmDevice = require('../models/fcmDeviceModel');
 const {collection:chatWebDevices}=require('./chatBrowserRegistration');
+const {issue:issueDeliveryProof}=require('./chatDeliveryProof');
+const {issue:issueWebProof}=require('./webDeliveryProof');
 
 function messagingClient() {
   const {cert,getApps,initializeApp} = require('firebase-admin/app');
@@ -33,9 +35,9 @@ async function notifyChatUsers(userIds,data) {
     const migrated=legacyEndpoints.length?await chatWebDevices().find({_id:{$in:legacyEndpoints}},{projection:{_id:1}}).toArray():[];
     const owned=new Set(migrated.map(x=>x._id));
     const subs=[...dedicated.map(doc=>({doc,dedicated:true})),...legacy.filter(doc=>!owned.has(doc.subscription?.endpoint)).map(doc=>({doc,dedicated:false}))];
-    const payload=JSON.stringify({...base,badgeCount,icon:'https://www.rosariomarket.com.ar/assets/offerton-192.png',badge:'https://www.rosariomarket.com.ar/assets/offerton-192.png',renotify:true,vibrate:[180,80,180]});
+    const payload={...base,badgeCount,icon:'https://www.rosariomarket.com.ar/assets/offerton-192.png',badge:'https://www.rosariomarket.com.ar/assets/offerton-192.png',renotify:false,vibrate:[180,80,180]};
     const results=await Promise.allSettled(subs.map(async ({doc,dedicated})=>{
-      try { await webpush.sendNotification(doc.subscription,payload,{TTL:86400,urgency:"high"});return true; }
+      try { await webpush.sendNotification(doc.subscription,JSON.stringify({...payload,webDelivery:issueWebProof(doc.subscription?.endpoint,doc.user,data.messageId)}),{TTL:86400,urgency:"high"});return true; }
       catch(err){if([404,410].includes(err.statusCode)){
         if(dedicated)await chatWebDevices().deleteOne({_id:doc._id,user:doc.user});
         else await PushSub.deleteOne({_id:doc._id,user:doc.user,"subscription.endpoint":doc.subscription.endpoint});
@@ -48,7 +50,7 @@ async function notifyChatUsers(userIds,data) {
     if(!devices.length)return 0;
     const messaging=messagingClient();
     const results=await Promise.allSettled(devices.map(async device=>{
-      const packetData={...base,recipient:String(device.user)};
+      const packetData={...base,recipient:String(device.user),...issueDeliveryProof(device._id,device.user,data.messageId)};
       // One non-collapsible, high-priority data message lets the native service
       // render the actual chat and acknowledge delivery without opening WebView.
       // The full day TTL permits delivery after connectivity is restored.

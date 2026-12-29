@@ -13,6 +13,8 @@ const {
   sendMessage,
   markAsRead,
   markDelivered,
+  confirmPushDelivery,
+  confirmWebDelivery,
   deleteConversation,
   deleteMessage,
   editMessage,
@@ -39,9 +41,13 @@ const browserRegistration=require('../utils/chatBrowserRegistration');
 router.post('/browser-push',auth,browserRegistration.register);
 router.delete('/browser-push',auth,browserRegistration.unregister);
 router.post('/presence', auth, updatePresence);
+// The proof is signed per device/message and grants no account access.
+router.post('/push-delivery', confirmPushDelivery);
+router.post('/web-delivery', confirmWebDelivery);
 router.post('/start',                           auth, startConversation);
 router.post('/groups',                          auth, createGroup);
 router.get('/pending-delivery', auth, getPendingDelivery);
+router.get('/native-pending-delivery', require('../utils/nativeDeviceAccess').authenticate, getPendingDelivery);
 router.get('/conversations',                    auth, getConversations);
 router.get('/conversations/:id/messages',       auth, getMessages);
 router.post('/conversations/:id/read',          auth, markAsRead);

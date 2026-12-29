@@ -54,7 +54,7 @@ test('private chat push reaches registered Android device regardless of product 
     'firebase-admin/app':{cert:()=>({}),getApps:()=>[{}],initializeApp:()=>({})},
     'firebase-admin/messaging':{getMessaging:()=>({send:async p=>{packets.push(p)}})}
   };
-  vm.runInNewContext(source,{module,console,process:{env:{FIREBASE_SERVICE_ACCOUNT_JSON:'{}'}},require:id=>id in stubs?stubs[id]:require(id)});
+  vm.runInNewContext(source,{module,console,process:{env:{FIREBASE_SERVICE_ACCOUNT_JSON:'{}'}},require:id=>id in stubs?stubs[id]:id==='./chatDeliveryProof'?require('../utils/chatDeliveryProof'):id==='./webDeliveryProof'?require('../utils/webDeliveryProof'):require(id)});
   const result=await module.exports.notifyChatUsers(['recipient'],{type:'chat_message',conversationId:'conv',messageId:'msg',body:'Hola',url:'/chatpage?conversationId=conv',badgeCount:3});
   assert.equal(result.fcmDelivered,1);
   assert.equal(packets[0].android.priority,'high');
@@ -74,7 +74,7 @@ test('browser and Android recipients use their own transport independent of the 
     'firebase-admin/app':{cert:()=>({}),getApps:()=>[{}],initializeApp:()=>({})},
     'firebase-admin/messaging':{getMessaging:()=>({send:async p=>androidPackets.push(p)})}
   };
-  vm.runInNewContext(source,{module,console,process:{env:{FIREBASE_SERVICE_ACCOUNT_JSON:'{}'}},require:id=>id in stubs?stubs[id]:require(id)});
+  vm.runInNewContext(source,{module,console,process:{env:{FIREBASE_SERVICE_ACCOUNT_JSON:'{}'}},require:id=>id in stubs?stubs[id]:id==='./chatDeliveryProof'?require('../utils/chatDeliveryProof'):id==='./webDeliveryProof'?require('../utils/webDeliveryProof'):require(id)});
   const msg={type:'chat_message',conversationId:'conv',messageId:'msg',body:'Hola',url:'/chatpage?conversationId=conv',badgeCount:2};
   const toWeb=await module.exports.notifyChatUsers(['web-user'],msg);
   const toApp=await module.exports.notifyChatUsers(['app-user'],msg);
@@ -112,7 +112,7 @@ test('dedicated chat browser registration prevents duplicate and former account 
     '../models/pushsuscriptionmodel':{find:q=>({lean:async()=>q.user.$in.includes('old-account')||q.user.$in.includes('new-account')?[{_id:'legacy',user:'old-account',subscription}]:[]})},
     '../models/fcmDeviceModel':{find:()=>({lean:async()=>[]})},
   };
-  vm.runInNewContext(source,{module,console,process:{env:{}},require:id=>id in stubs?stubs[id]:require(id)});
+  vm.runInNewContext(source,{module,console,process:{env:{}},require:id=>id in stubs?stubs[id]:id==='./chatDeliveryProof'?require('../utils/chatDeliveryProof'):id==='./webDeliveryProof'?require('../utils/webDeliveryProof'):require(id)});
   const notification={type:'chat_message',conversationId:'conv',messageId:'msg',body:'Hola',url:'/chatpage?conversationId=conv',badgeCount:1};
   assert.equal((await module.exports.notifyChatUsers(['old-account'],notification)).totalDelivered,0);
   assert.equal((await module.exports.notifyChatUsers(['new-account'],notification)).webDelivered,1);
@@ -185,7 +185,7 @@ test('registered native chat receives exactly one high priority payload even if 
     'firebase-admin/app':{cert:()=>({}),getApps:()=>[{}]},
     'firebase-admin/messaging':{getMessaging:()=>({send:async p=>packets.push(p)})}
   };
-  vm.runInNewContext(source,{module,console,process:{env:{FIREBASE_SERVICE_ACCOUNT_JSON:'{}'}},require:id=>id in stubs?stubs[id]:require(id)});
+  vm.runInNewContext(source,{module,console,process:{env:{FIREBASE_SERVICE_ACCOUNT_JSON:'{}'}},require:id=>id in stubs?stubs[id]:id==='./chatDeliveryProof'?require('../utils/chatDeliveryProof'):id==='./webDeliveryProof'?require('../utils/webDeliveryProof'):require(id)});
   await module.exports.notifyChatUsers(['recipient'],{title:'Mensaje de Juan',body:'Hola',conversationId:'conv',messageId:'msg',url:'/chatpage?conversationId=conv'});
   assert.equal(packets.length,1);
   assert.equal(packets[0].notification,undefined);
@@ -217,4 +217,76 @@ test('native recovery returns only messages scoped to the authenticated recipien
   assert.equal(res.body.messages[0].title,'Mensaje de Juan');
   assert.equal(res.body.messages[0].recipient,'me');
   assert.equal(res.body.messages[0].badgeCount,3);
+});
+
+test('native FCM receipt is cryptographically scoped to a specific device, recipient and message',()=>{
+  const {issue,verify}=require('../utils/chatDeliveryProof');
+  const secret='unit-test-key';
+  const now=Date.now(), device='a'.repeat(24),recipient='b'.repeat(24),message='c'.repeat(24);
+  const p=issue(device,recipient,message,secret,now);
+  assert.equal(verify(p,secret,now),true);
+  for(const field of ['deviceId','recipient','messageId'])assert.equal(verify({...p,[field]:'d'.repeat(24)},secret,now),false);
+  assert.equal(verify({...p,deliveryExpiresAt:String(now+1000)},secret,now),false);
+  assert.equal(verify(p,'other-secret',now),false);
+  assert.equal(verify(p,secret,now+48*60*60*1000+1),false);
+  assert.deepEqual(issue('bad',recipient,message,secret,now),{});
+});
+
+test('signed native receipt is idempotent, confirms actual delivery without marking read or needing a web JWT',async()=>{
+  const device='a'.repeat(24), me='b'.repeat(24), id='c'.repeat(24), sender='d'.repeat(24);
+  const proof=require('../utils/chatDeliveryProof');
+  const signed=proof.issue(device,me,id,'test-secret');
+  let updates=0, emits=0, active=true;
+  const c=controller({...simple,'../utils/chatDeliveryProof':{verify:p=>proof.verify(p,'test-secret')},
+    '../models/fcmDeviceModel':{exists:async q=>active&&q._id===device&&q.user===me&&q.active===true},
+    '../models/chatModel':{Conversation:{findOne:async q=>q.participants===me?{participants:[sender,me]}:null},
+      Message:{findById:async x=>x===id?{_id:id,sender,conversation:'conv'}:null,updateOne:async(q,patch)=>{
+        assert.equal(q.deliveredBy.$ne,me);assert.equal(patch.$addToSet.deliveredBy,me);assert.equal(patch.$addToSet.readBy,undefined);
+        return {modifiedCount:updates++===0?1:0};
+      }}}
+  });
+  const req={body:signed,app:{get:()=>({to:()=>({emit:(type,p)=>{assert.equal(type,'message_delivered');assert.equal(p.userId,me);emits++}})})}};
+  for(let i=0;i<2;i++){const res=response();await c.confirmPushDelivery(req,res);assert.equal(res.statusCode,200);}
+  assert.equal(emits,2); // one delivery event to each participant, no repeated emission
+  active=false;
+  const revoked=response();await c.confirmPushDelivery(req,revoked);assert.equal(revoked.statusCode,403);
+  const forged=response();await c.confirmPushDelivery({...req,body:{...signed,recipient:sender}},forged);assert.equal(forged.statusCode,403);
+  assert.equal(updates,2);
+});
+
+test('device recovery access cannot be guessed and is scoped to account, active device and expiry',()=>{
+  const {deviceFilter,keyHash,validKey}=require('../utils/nativeDeviceAccess');
+  const key='a'.repeat(64), user='b'.repeat(24), now=Date.now();
+  assert.equal(validKey(key),true);
+  assert.equal(deviceFilter('short',user,now),null);
+  assert.equal(deviceFilter(key,'wrong',now),null);
+  const f=deviceFilter(key,user,now);
+  assert.equal(f.user,user);assert.equal(f.active,true);assert.equal(f.recoveryKeyHash,keyHash(key));
+  assert.notEqual(f.recoveryKeyHash,key);
+  assert.equal(f.recoveryExpiresAt.$gt.getTime(),now);
+});
+
+test('web delivery receipt binds the subscription, account and message and cannot be replayed after expiry',()=>{
+  const {issue,verify}=require('../utils/webDeliveryProof');
+  const now=Date.now(), endpoint='https://fcm.googleapis.com/fcm/send/test',recipient='b'.repeat(24),message='c'.repeat(24),secret='unit-test-key';
+  const p=issue(endpoint,recipient,message,secret,now);
+  assert.equal(verify(p,secret,now),true);
+  assert.equal(verify({...p,endpoint:endpoint+'2'},secret,now),false);
+  assert.equal(verify({...p,recipient:'d'.repeat(24)},secret,now),false);
+  assert.equal(verify({...p,messageId:'e'.repeat(24)},secret,now),false);
+  assert.equal(verify(p,secret,now+48*60*60*1000+1),false);
+});
+
+test('read acknowledgement only marks exactly rendered messages, not concurrently arrived messages',async()=>{
+  const me='b'.repeat(24),first='c'.repeat(24),second='d'.repeat(24);
+  let filter,update,event;
+  const c=controller({...simple,'../models/chatModel':{Conversation:{findOne:async()=>({participants:[me]})},Message:{updateMany:async(q,p)=>{filter=q;update=p}}}});
+  const res=response();
+  await c.markAsRead({user:{id:me},params:{id:'conv'},body:{messageIds:[first]},app:{get:()=>({to:()=>({emit:(name,data)=>{event={name,data}}})})}},res);
+  assert.equal(res.statusCode,200);
+  assert.equal(filter._id.$in[0],first);assert.equal(filter._id.$in.includes(second),false);
+  assert.equal(filter.sender.$ne,me);assert.equal(update.$addToSet.readBy,me);
+  assert.equal(event.data.messageIds[0],first);
+  const invalid=response();await c.markAsRead({user:{id:me},params:{id:'conv'},body:{messageIds:[{}]},app:{get:()=>null}},invalid);
+  assert.equal(invalid.statusCode,400);
 });
