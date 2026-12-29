@@ -59,6 +59,10 @@ async function _formatConv(conv, userId, officialBusiness = null) {
   const other = conv.participants.find(
     p => p._id.toString() !== userId.toString()
   );
+  const lastSeenAt = conv.kind !== 'group' && !conv.isBlocked && !(conv.blockedUsers || []).length
+    ? other?.chatLastSeenAt || null : null;
+  // No publicar la presencia de todos los participantes ni de conversaciones bloqueadas.
+  const publicParticipant = p => p ? {_id:p._id,name:p.name,avatar:p.avatar,logo:p.logo} : null;
   const cleared = (conv.clearedAtBy || []).find(entry => entry.user?.toString() === userId.toString());
   const last = conv.lastMessage && (!cleared?.at || new Date(conv.lastMessage.createdAt) > new Date(cleared.at))
     ? conv.lastMessage
@@ -69,8 +73,9 @@ async function _formatConv(conv, userId, officialBusiness = null) {
 
   return {
     _id:          conv._id,
-    participants: conv.participants,
-    other,
+    participants: conv.participants.map(publicParticipant),
+    other: publicParticipant(other),
+    lastSeenAt,
     ...(officialContact?{officialContact}:{}),
     kind: conv.kind || 'direct',
     name: conv.kind === 'group' ? conv.name : (other?.name || ''),
@@ -88,6 +93,18 @@ async function _formatConv(conv, userId, officialBusiness = null) {
     temporaryMode: conv.temporaryMode || { enabled: false, ttlHours: 24 },
   };
 }
+
+exports.updatePresence = async (req, res) => {
+  try {
+    const me = req.user?._id || req.user?.id;
+    if (!me) return res.sendStatus(401);
+    await require('../models/userModel').updateOne({_id: me}, {$max:{chatLastSeenAt:new Date()}}, {timestamps:false});
+    res.sendStatus(204);
+  } catch (err) {
+    console.error('[chat] presence:', err.message);
+    res.sendStatus(503);
+  }
+};
 
 // ─── POST /api/chat/start ─────────────────────────────────────────────────────
 exports.startConversation = async (req, res) => {
@@ -118,13 +135,13 @@ exports.startConversation = async (req, res) => {
       participants: { $all: [me, other], $size: 2 },
       deletedBy:    { $nin: [me] },
     })
-      .populate('participants', 'name avatar logo')
+      .populate('participants', 'name avatar logo +chatLastSeenAt')
       .populate({ path: 'lastMessage', select: 'text image createdAt' });
 
     if (!conv) {
       const created = await Conversation.create({ participants: [me, other] });
       conv = await Conversation.findById(created._id)
-        .populate('participants', 'name avatar logo')
+        .populate('participants', 'name avatar logo +chatLastSeenAt')
         .populate({ path: 'lastMessage', select: 'text image createdAt' });
     } else {
       await Conversation.updateOne({ _id: conv._id }, { $pull: { deletedBy: me } });
@@ -156,7 +173,7 @@ exports.getConversations = async (req, res) => {
       participants: me,
       deletedBy:    { $nin: [me] },
     })
-      .populate('participants', 'name avatar logo')
+      .populate('participants', 'name avatar logo +chatLastSeenAt')
       .populate({ path: 'lastMessage', select: 'text image createdAt' })
       .sort({ updatedAt: -1 });
 
@@ -175,8 +192,8 @@ exports.getMessages = async (req, res) => {
     const mongoose = require('mongoose');
     const me     = req.user?._id || req.user?.id;
     const convId = req.params.id;
-    const limit  = Math.min(parseInt(req.query.limit) || 50, 100);
-    const skip   = parseInt(req.query.skip) || 0;
+    const limit  = Math.max(1,Math.min(parseInt(req.query.limit) || 50, 100));
+    const skip   = Math.max(0,parseInt(req.query.skip) || 0);
 
     if (!me) return res.status(401).json({ error: 'No autenticado' });
     if (!mongoose.Types.ObjectId.isValid(convId))
@@ -193,12 +210,12 @@ exports.getMessages = async (req, res) => {
       $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],
     })
       .populate('sender', 'name avatar logo')
-      .sort({ createdAt: 1 })
+      .sort({ createdAt: -1, _id: -1 })
       .skip(skip)
       .limit(limit);
 
     res.json({
-      messages:      msgs,
+      messages:      msgs.reverse(),
       isBlocked:     conv.isBlocked     || false,
       blockedBy:     conv.blockedBy?.toString() || null,
       blockedAt:     conv.blockedAt     || null,
@@ -216,7 +233,7 @@ exports.getMessages = async (req, res) => {
 exports.sendMessage = async (req, res) => {
   try {
     const me     = req.user?._id || req.user?.id;
-    const { conversationId, text, replyTo, replyAs, inlineNonce } = req.body;
+    const { conversationId, text, replyTo, replyAs, inlineNonce, clientNonce } = req.body;
     let directId;
     if (inlineNonce !== undefined || replyAs !== undefined) {
       if (replyAs !== String(me) || !/^[a-f0-9-]{36}$/.test(inlineNonce) ||
@@ -226,6 +243,12 @@ exports.sendMessage = async (req, res) => {
         .update(JSON.stringify([String(me),conversationId,inlineNonce])).digest('hex').slice(0,24);
     }
 
+    if (clientNonce !== undefined) {
+      if (directId || !/^[a-f0-9-]{36}$/i.test(clientNonce))
+        return res.status(400).json({error:'Identificador de envío inválido'});
+      directId = require('node:crypto').createHash('sha256')
+        .update(JSON.stringify(['web',String(me),conversationId,clientNonce])).digest('hex').slice(0,24);
+    }
     if (!conversationId) return res.status(400).json({ error: 'conversationId requerido' });
     if (!text?.trim() && !req.file) return res.status(400).json({ error: 'Enviá texto o imagen' });
 
@@ -242,6 +265,11 @@ exports.sendMessage = async (req, res) => {
       });
     }
 
+    const existingMessage = () => Message.findOne({_id:directId,sender:me,conversation:conversationId}).populate('sender','name avatar logo');
+    if (directId) {
+      const existing = await existingMessage();
+      if (existing) return res.json(existing);
+    }
     // ── Subir imagen a Cloudinary ─────────────────────────────────────────
     let imageUrl = null;
     let imagePublicId = null;
@@ -269,9 +297,8 @@ exports.sendMessage = async (req, res) => {
       };
     }
 
-    if (directId && await Message.exists({_id:directId, sender:me, conversation:conversationId}))
-      return res.json({ok:true});
-    const msg = await Message.create({
+    let msg;
+    try { msg = await Message.create({
       ...(directId ? {_id:directId} : {}),
       conversation: conversationId,
       sender:       me,
@@ -285,7 +312,16 @@ exports.sendMessage = async (req, res) => {
         : null,
       deliveredBy:  [me],
       readBy:       [me],
-    });
+    }); } catch (err) {
+      if (directId && err.code === 11000) {
+        const existing = await existingMessage();
+        if (existing) {
+          if (imagePublicId) await destroyChatImage(imagePublicId).catch(()=>{});
+          return res.json(existing);
+        }
+      }
+      throw err;
+    }
 
     await Conversation.findByIdAndUpdate(conversationId, {
       lastMessage: msg._id,
@@ -296,11 +332,25 @@ exports.sendMessage = async (req, res) => {
     const populated = await Message.findById(msg._id)
       .populate('sender', 'name avatar logo');
 
+    // ── FIX CRÍTICO: emitir a sala personal de cada participante ──────────
+    // pid es un ObjectId de Mongoose → hay que convertir a string con .toString()
+    // sin esto, `user_${pid}` genera "user_[object Object]" y nadie recibe nada
+    const io = req.app.get('io');
+    if (io) {
+      conv.participants.forEach(pid => {
+        const pidStr = pid.toString();  // ← THE FIX
+        console.log(`[chat] → new_message a user_${pidStr}`);
+        io.to(`user_${pidStr}`).emit('new_message', populated);
+      });
+    } else {
+      console.error('[chat] ⚠️ io no disponible — Socket.IO no inicializado correctamente');
+    }
+
     const recipients = conv.participants.map(String).filter(id => id !== String(me));
-    const notifyUsers = require('../routes/pushRoute').notifyUsers;
+    const notifyUsers = require('../utils/chatPush').notifyChatUsers;
     // Each recipient gets their real total of unread chat messages. Android
     // uses this value for the launcher badge (1, 2, 3...) just like a messenger.
-    await Promise.allSettled(recipients.map(async recipientId => {
+    const notifications = await Promise.allSettled(recipients.map(async recipientId => {
       const badgeCount = await Conversation.distinct('_id',{participants:recipientId,deletedBy:{$ne:recipientId}})
         .then(ids=>Message.countDocuments({
         conversation: {$in:ids},
@@ -322,19 +372,8 @@ exports.sendMessage = async (req, res) => {
       });
     }));
 
-    // ── FIX CRÍTICO: emitir a sala personal de cada participante ──────────
-    // pid es un ObjectId de Mongoose → hay que convertir a string con .toString()
-    // sin esto, `user_${pid}` genera "user_[object Object]" y nadie recibe nada
-    const io = req.app.get('io');
-    if (io) {
-      conv.participants.forEach(pid => {
-        const pidStr = pid.toString();  // ← THE FIX
-        console.log(`[chat] → new_message a user_${pidStr}`);
-        io.to(`user_${pidStr}`).emit('new_message', populated);
-      });
-    } else {
-      console.error('[chat] ⚠️ io no disponible — Socket.IO no inicializado correctamente');
-    }
+    if (notifications.some(r=>r.status==='rejected' || !r.value?.totalDelivered))
+      console.warn('[chat] Push no confirmado para uno o más destinatarios', String(msg._id));
 
     res.status(201).json(populated);
   } catch (err) {
@@ -423,13 +462,13 @@ exports.markAsRead = async (req, res) => {
 
     await Message.updateMany(
       { conversation: convId, readBy: { $nin: [me] } },
-      { $addToSet: { readBy: me } }
+      { $addToSet: { readBy: me, deliveredBy: me } }
     );
 
     const io = req.app.get('io');
     if (io) {
       conv.participants.forEach(pid => {
-        io.to(`user_${pid.toString()}`).emit('messages_read', { conversationId: convId });
+        io.to(`user_${pid.toString()}`).emit('messages_read', { conversationId: convId, readerId:String(me) });
       });
     }
 

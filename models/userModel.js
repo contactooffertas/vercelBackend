@@ -78,6 +78,9 @@ const userSchema = new mongoose.Schema(
     geoLocation:     { type: geoPointSchema, default: undefined },
     lastLocationAt:  { type: Date, default: null },
 
+    // Presencia del chat: solo se actualiza con la aplicación visible.
+    chatLastSeenAt: { type: Date, default: null, select: false },
+
     // ── Notificaciones ────────────────────────────────────────────────────
     notificationsEnabled: { type: Boolean, default: false },
     pushEnabled:          { type: Boolean, default: false },

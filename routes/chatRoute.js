@@ -6,6 +6,7 @@ const multer  = require('multer');
 const auth = require('../middleware/authMiddleware');
 const {
   startConversation,
+  updatePresence,
   getConversations,
   getMessages,
   sendMessage,
@@ -33,6 +34,7 @@ const upload = multer({
   },
 });
 
+router.post('/presence', auth, updatePresence);
 router.post('/start',                           auth, startConversation);
 router.post('/groups',                          auth, createGroup);
 router.get('/conversations',                    auth, getConversations);
