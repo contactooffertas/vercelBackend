@@ -119,10 +119,18 @@ router.delete("/unsubscribe", auth, async (req, res) => {
   }
 });
 
+router.post('/fcm/receipt', auth, async (req,res)=>{
+  const {token,receipt} = req.body || {};
+  if (typeof token!=='string' || typeof receipt!=='string' || !/^[a-f0-9]{32}$/.test(receipt)) return res.sendStatus(400);
+  await FcmDevice.updateOne({token,user:req.user.id,active:true,pushReceipt:true},
+    {$push:{receipts:{$each:[receipt],$slice:-64}}});
+  res.sendStatus(204);
+});
+
 router.post('/fcm/register', auth, async (req, res) => {
   const token = String(req.body.token || '').trim();
   if (token.length < 80) return res.status(400).json({ message: 'Token FCM inválido' });
-  await FcmDevice.findOneAndUpdate({ token }, { user: req.user.id, platform: 'android', inlineReply: req.body.inlineReply === true, active: true, lastSeenAt: new Date() }, { upsert: true, new: true });
+  await FcmDevice.findOneAndUpdate({ token }, { user: req.user.id, platform: 'android', inlineReply: req.body.inlineReply === true, pushReceipt: req.body.pushReceipt === true, active: true, lastSeenAt: new Date() }, { upsert: true, new: true });
   // FCM registra el dispositivo. Solo el usuario cambia sus preferencias.
   res.json({ ok: true });
 });
@@ -221,7 +229,8 @@ async function notifyUsers(userIds, data) {
         const native = device.inlineReply === true && (chat || !!reply);
         const body = Array.from(native && reply ? reply.preview : String(data.body || 'Tenés una notificación nueva')).slice(0,280).join('');
         const title = Array.from(String(data.title || 'Rosario Market')).slice(0,90).join('');
-        await messaging.send({
+        const receipt = native && device.pushReceipt ? require('node:crypto').randomBytes(16).toString('hex') : '';
+        const packet = {
           token: device.token,
           notification: native ? undefined : {
             title,
@@ -231,6 +240,7 @@ async function notifyUsers(userIds, data) {
           data: {
             title,
             body,
+            ...(receipt ? {receipt} : {}),
             ...(native && chat ? {recipient:String(device.user)} : {}),
             ...(native && reply ? {wantedId:reply.wantedId,seller:reply.seller,recipient:reply.recipient} : {}),
             url: String(data.url || '/'),
@@ -244,7 +254,7 @@ async function notifyUsers(userIds, data) {
           },
           android: {
             priority: 'high',
-            ttl: reply ? 3600000 : 86400000,
+            ttl: receipt ? 5000 : reply ? 3600000 : 86400000,
             notification: native ? undefined : {
               channelId: 'rm_notifications_v398',
               icon: 'ic_rm_notification',
@@ -255,7 +265,28 @@ async function notifyUsers(userIds, data) {
               defaultVibrateTimings: true,
             },
           },
-        });
+        };
+        await messaging.send(packet);
+        if (receipt) {
+          // Use the same Android tag as the interactive notification on a late receipt.
+          const missing = async () => FcmDevice.exists({_id:device._id,token:device.token,
+            user:device.user,active:true,pushReceipt:true,receipts:{$ne:receipt}});
+          await new Promise(resolve=>setTimeout(resolve,1200));
+          if (await missing()) {
+            await new Promise(resolve=>setTimeout(resolve,4300));
+            if (await missing()) {
+              await messaging.send({
+                token:device.token,
+                notification:{title:'Rosario Market',body:'Tenés un mensaje nuevo. Tocá para abrir la conversación.'},
+                data:{...packet.data,backup:'1',body:'Tenés un mensaje nuevo.'},
+                android:{priority:'high',ttl:3600000,notification:{
+                  channelId:'rm_notifications_v398',icon:'ic_rm_notification',tag:receipt,
+                  sound:'default',visibility:'private',defaultVibrateTimings:true
+                }}
+              });
+            }
+          }
+        }
 
         // FCM accepted the notification for this recipient. Persist delivery
         // so the sender sees two ticks without waiting for the receiver to open.
