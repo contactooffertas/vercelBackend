@@ -145,6 +145,9 @@ exports.upsertBusiness = async (req, res) => {
       if (req.file?.path) fs.unlink(req.file.path,()=>{});
       return res.status(error.status || 400).json({message:error.message});
     }
+    const current=await Business.findOne({owner:req.user.id}).sort({_id:1}).select("_id name identityOfficial owner").lean();
+    const {claimName}=require("../utils/publicIdentity");
+    const identityNameKey=await claimName({kind:"business",owner:req.user.id,current,name:businessName});
     let logoUrl, logoPublicId;
     if (official) {
       // Marca institucional fija: no subir ni destruir imágenes de Cloudinary.
@@ -196,17 +199,18 @@ exports.upsertBusiness = async (req, res) => {
 
     const location   = { type: "Point", coordinates: [lng, lat] };
     const updateData = {
-      name: businessName, description: req.body.description,
+      name: businessName, identityNameKey, description: req.body.description,
       city: req.body.city, phone, address, location, categories,
       owner: req.user.id,
       ...(official ? {logo:OFFICIAL_LOGO} : logoUrl ? {logo:logoUrl,logoPublicId} : {}),
     };
 
-    // Para la cuenta oficial, reutilizar su negocio existente; si aún no tiene,
-    // usar un identificador estable para impedir dos altas simultáneas.
-    const currentOfficial = official ? await Business.findOne({owner:req.user.id}).sort({_id:1}).select("_id").lean() : null;
-    const filter = official ? {owner:req.user.id,_id:currentOfficial?._id || req.user.id} : {owner:req.user.id};
-    const business = await Business.findOneAndUpdate(filter, updateData, { new:true, upsert:true, runValidators:true });
+    // Existing certified listings cannot be renamed, including concurrent
+    // requests that began before an admin approved their identity.
+    const filter=current ? {_id:current._id,owner:req.user.id,name:current.name,...(current.name!==businessName?{identityOfficial:{$ne:true}}:{})}
+      : {_id:req.user.id,owner:req.user.id,identityOfficial:{$ne:true}};
+    const business = await Business.findOneAndUpdate(filter, updateData, { new:true, upsert:!current, runValidators:true });
+    if(!business)return res.status(409).json({message:"El negocio cambió durante la edición. Volvé a cargarlo."});
     console.log("✅ [upsertBusiness] Guardado → id:", business._id);
 
     await User.findByIdAndUpdate(req.user.id, { lat, lng, locationEnabled: true, businessId: business._id });
@@ -215,7 +219,8 @@ exports.upsertBusiness = async (req, res) => {
     res.json(business);
   } catch (error) {
     console.error("❌ [upsertBusiness] Error:", error);
-    res.status(500).json({ message: error.message });
+    if(req.file?.path)fs.unlink(req.file.path,()=>{});
+    res.status(error.status||(error.code===11000?409:500)).json({ message:error.code===11000?"El negocio cambió durante la edición. Volvé a cargarlo.":error.message });
   }
 };
 

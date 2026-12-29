@@ -33,6 +33,7 @@ router.post("/", verifyToken, upload.single("logo"), upsertBusiness);
 router.get("/my-business", verifyToken, getMyBusiness);
 router.get("/admin-capability", verifyToken, getAdminCommerceCapability);
 router.get("/contact-admin", getAdminContactBusiness);
+router.get("/verified-identities", require("../authController/publicIdentityController").publicIdentities);
 
 // Métodos de cobro
 router.get("/payment-settings", verifyToken, getMyPaymentSettings);

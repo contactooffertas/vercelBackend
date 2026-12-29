@@ -63,6 +63,9 @@ const {
 // router.use aplica el middleware a TODAS las rutas de este router,
 // así que NO hay que repetir isAdmin / requireAdmin ruta por ruta.
 router.use(auth, requireAdmin);
+const publicIdentity=require("../authController/publicIdentityController");
+router.get("/identities",publicIdentity.adminList);
+router.patch("/identities/:kind/:id",publicIdentity.setIdentity);
 
 // Cola de entregas sin confirmar; una alerta no equivale a una entrega.
 router.get('/orders/delivery-review', async (_req, res) => {

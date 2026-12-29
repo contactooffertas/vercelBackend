@@ -31,7 +31,7 @@ exports.upsertMine = async (req, res) => {
     if (!body.displayName?.trim() || !trades.length) return res.status(400).json({ message: 'Nombre y al menos un oficio son obligatorios' });
     const {isReservedBusinessName,isAdminCommerceId,RESERVED_NAME_MESSAGE,OFFICIAL_NAME}=require("../utils/adminCommerce");
     const reserved=isReservedBusinessName(body.displayName);
-    if(reserved && !await isAdminCommerceId(req.user.id))return res.status(409).json({message:RESERVED_NAME_MESSAGE});
+    if(reserved)return res.status(409).json({message:RESERVED_NAME_MESSAGE});
     const update = {
       displayName: reserved?OFFICIAL_NAME:body.displayName.trim(), gender: ['male','female'].includes(body.gender) ? body.gender : '', headline: String(body.headline || '').trim(), bio: String(body.bio || '').trim(),
       trades, serviceArea: ['technical','care','general'].includes(body.serviceArea) ? body.serviceArea : 'technical',
@@ -74,15 +74,18 @@ exports.upsertMine = async (req, res) => {
       update.verificationStatus = 'unverified';
       update.verifiedAt = null;
     }
+    update.identityNameKey=await require('../utils/publicIdentity').claimName({kind:'professional',owner:req.user.id,current,name:update.displayName});
     if (req.file) {
       const uploaded = await cloudinary.uploader.upload(req.file.path, { folder: 'service-providers', transformation: [{ width: 1200, height: 1200, crop: 'limit', quality: 'auto:good' }] });
       update.avatar = uploaded.secure_url; update.avatarPublicId = uploaded.public_id;
       if (current?.avatarPublicId) await cloudinary.uploader.destroy(current.avatarPublicId).catch(() => null);
     }
     const result = await ServiceProvider.findOneAndUpdate(
-      { owner: req.user.id }, { $set: update },
-      { upsert: true, new: true, runValidators: true, includeResultMetadata: true }
+      current ? {_id:current._id,owner:req.user.id,displayName:current.displayName,...(current.displayName!==update.displayName?{identityOfficial:{$ne:true}}:{})}
+        : {_id:req.user.id,owner:req.user.id,identityOfficial:{$ne:true}}, { $set: update },
+      { upsert: !current, new: true, runValidators: true, includeResultMetadata: true }
     );
+    if(!result.value)return res.status(409).json({message:"El perfil cambió durante la edición. Volvé a cargarlo."});
     const created = Boolean(result.lastErrorObject?.upserted);
     let notice = 'skipped';
     if (created) {
@@ -101,7 +104,7 @@ exports.upsertMine = async (req, res) => {
       } catch { console.warn('[services] No se pudo enviar el aviso de alta'); }
     }
     res.json({ ...result.value.toObject(), profileCreated: created, registrationEmail: notice });
-  } catch (err) { console.error('[services] upsert', err.name); res.status(500).json({ message: 'No se pudo guardar el perfil' }); }
+  } catch (err) { console.error('[services] upsert', err.name); if(req.file?.path)require('fs').unlink(req.file.path,()=>{}); res.status(err.status||(err.code===11000?409:500)).json({ message: err.status?err.message:err.code===11000?'El perfil cambió durante la edición. Volvé a cargarlo.':'No se pudo guardar el perfil' }); }
 };
 
 exports.getMine = async (req, res) => { const p = await ServiceProvider.findOne({ owner: req.user.id }).select('+professionalRegistration').lean(); res.set('Cache-Control','private, no-store').json(p || null); };

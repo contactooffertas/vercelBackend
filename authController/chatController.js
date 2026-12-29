@@ -68,7 +68,7 @@ async function destroyChatImage(publicId) {
   });
 }
 
-async function _formatConv(conv, userId, officialBusiness = null) {
+async function _formatConv(conv, userId, officialBusiness = null, identities = new Map()) {
   const other = conv.participants.find(
     p => p._id.toString() !== userId.toString()
   );
@@ -84,6 +84,7 @@ async function _formatConv(conv, userId, officialBusiness = null) {
   const official = conv.kind !== "group" && other && officialBusiness && String(other._id) === String(officialBusiness.owner);
   const officialContact = official ? {id:String(officialBusiness._id),name:OFFICIAL_NAME,logo:officialBusiness.logo||""} : null;
 
+  const identityContact=conv.kind!=='group'&&!officialContact&&other?identities.get(String(other._id)):null;
   return {
     _id:          conv._id,
     participants: conv.participants.map(publicParticipant),
@@ -91,6 +92,7 @@ async function _formatConv(conv, userId, officialBusiness = null) {
     lastSeenAt,
     clearedAt,
     ...(officialContact?{officialContact}:{}),
+    ...(identityContact?{identityContact}:{}),
     kind: conv.kind || 'direct',
     name: conv.kind === 'group' ? conv.name : (other?.name || ''),
     avatar: conv.kind === 'group' ? conv.avatar : (other?.avatar || other?.logo || ''),
@@ -192,7 +194,10 @@ exports.getConversations = async (req, res) => {
       .sort({ updatedAt: -1 });
 
     const official = await getOfficialBusiness().catch(()=>null);
-    const result = await Promise.all(convs.map(c => _formatConv(c, me, official)));
+    const owners=[...new Set(convs.filter(c=>c.kind!=='group').flatMap(c=>c.participants.map(p=>String(p._id)).filter(id=>id!==String(me)&&/^[a-f0-9]{24}$/i.test(id))))];
+    let identities=new Map();
+    if(owners.length)try{identities=await require('../utils/publicIdentity').certifiedForOwners(owners);}catch(err){console.warn('[chat identity]',err.message);}
+    const result = await Promise.all(convs.map(c => _formatConv(c, me, official,identities)));
     res.json(result);
   } catch (err) {
     console.error('[chat] getConversations:', err);

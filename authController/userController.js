@@ -57,6 +57,10 @@ exports.updateProfile = async (req, res) => {
     if (email !== undefined) {
       if(typeof email !== 'string')return res.status(400).json({message:'Correo inválido'});
       const current = await User.findById(req.user.id).select('email').lean();
+      if(current && current.email !== email){
+        const protectedIdentity=await Promise.all(Object.values(require('../utils/publicIdentity').models()).map(({model})=>model.exists({owner:req.user.id,identityOfficial:true})));
+        if(protectedIdentity.some(Boolean))return res.status(409).json({message:'Tu identidad oficial está vinculada a este correo. Pedí a la administración que retire la certificación antes de modificarlo.'});
+      }
       if(current && current.email !== email)
         await require('../models/ReturnMail').updateOne({_id:current._id},{$set:{enabled:false,stoppedAt:new Date()},$unset:{challenge:1}});
     }
