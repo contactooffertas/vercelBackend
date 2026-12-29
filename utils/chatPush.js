@@ -3,7 +3,6 @@
 const webpush = require('web-push');
 const PushSub = require('../models/pushsuscriptionmodel');
 const FcmDevice = require('../models/fcmDeviceModel');
-const {randomBytes} = require('node:crypto');
 const {collection:chatWebDevices}=require('./chatBrowserRegistration');
 
 function messagingClient() {
@@ -49,28 +48,20 @@ async function notifyChatUsers(userIds,data) {
     if(!devices.length)return 0;
     const messaging=messagingClient();
     const results=await Promise.allSettled(devices.map(async device=>{
-      const interactive=device.inlineReply===true && device.pushReceipt===true;
-      const receipt=interactive&&device.pushReceipt?randomBytes(16).toString('hex'):'';
-      const packetData={...base,recipient:String(device.user),...(receipt?{receipt}:{})};
-      const notification={title:'Rosario Market',body:'Tenés un mensaje nuevo. Tocá para abrir la conversación.'};
-      const notificationStyle={channelId:'rm_notifications_v398',icon:'ic_rm_notification',sound:'default',visibility:'private',notificationCount:badgeCount,tag:receipt||tag,defaultVibrateTimings:true};
-      const sendFallback=()=>messaging.send({token:device.token,notification,data:{...packetData,body:'Tenés un mensaje nuevo.',backup:'1'},android:{priority:'high',ttl:86400000,notification:notificationStyle}});
+      const packetData={...base,recipient:String(device.user)};
+      // One non-collapsible, high-priority data message lets the native service
+      // render the actual chat and acknowledge delivery without opening WebView.
+      // The full day TTL permits delivery after connectivity is restored.
+      // Older non-interactive registrations get exactly one system notification.
+      const interactive=device.inlineReply===true;
+      const packet={token:device.token,data:packetData,android:{priority:'high',ttl:86400000}};
+      if(!interactive){
+        packet.notification={title,body};
+        packet.android.notification={channelId:'rm_notifications_v398',icon:'ic_rm_notification',sound:'default',visibility:'private',notificationCount:badgeCount,tag,defaultVibrateTimings:true};
+      }
       try{
-        // Compatible with installed versions: data wakes native service and enables
-        // inline reply. With no receipt, Google Play Services posts the fallback.
-        if(!interactive) {await sendFallback();return true;}
-        try {
-          await messaging.send({token:device.token,data:packetData,android:{priority:'high',ttl:receipt?10000:86400000}});
-        } catch(err) {
-          if(['messaging/registration-token-not-registered','messaging/invalid-registration-token'].includes(err.code))throw err;
-          await sendFallback();return true;
-        }
-        if(receipt){
-          await new Promise(resolve=>setTimeout(resolve,5500));
-          const missing=await FcmDevice.exists({_id:device._id,token:device.token,user:device.user,active:true,pushReceipt:true,receipts:{$ne:receipt}});
-          if(missing)await sendFallback();
-        }
-        // Acceptance by FCM is not delivery. Only the recipient can confirm.
+        await messaging.send(packet);
+        // Only the recipient's delivery acknowledgement can set the second tick.
         return true;
       }catch(err){
         console.error('[chat push android]',err.code||err.message);

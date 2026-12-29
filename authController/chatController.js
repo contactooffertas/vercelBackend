@@ -95,7 +95,7 @@ async function _formatConv(conv, userId, officialBusiness = null) {
     name: conv.kind === 'group' ? conv.name : (other?.name || ''),
     avatar: conv.kind === 'group' ? conv.avatar : (other?.avatar || other?.logo || ''),
     lastMessage: last
-      ? { text: last.text, image: last.image, createdAt: last.createdAt }
+      ? { _id: last._id, text: last.text, image: last.image, createdAt: last.createdAt }
       : null,
     updatedAt:    conv.updatedAt,
     unreadCount:  uc,
@@ -198,6 +198,34 @@ exports.getConversations = async (req, res) => {
     console.error('[chat] getConversations:', err);
     res.status(500).json({ error: 'Error al obtener conversaciones' });
   }
+};
+
+// Native recovery: only undelivered, unread messages for this authenticated
+// participant, never historical messages the participant already cleared.
+exports.getPendingDelivery = async (req,res) => {
+  try {
+    const me=req.user?._id || req.user?.id;
+    if(!me)return res.sendStatus(401);
+    const since=new Date(Date.now()-86400000);
+    const convs=await Conversation.find({participants:me,deletedBy:{$nin:[me]},isBlocked:{$ne:true},'blockedUsers.0':{$exists:false}})
+      .select('_id kind name clearedAtBy').lean();
+    if(!convs.length)return res.json({messages:[]});
+    const byId=new Map(convs.map(c=>[String(c._id),c]));
+    const scopes=convs.map(c=>{
+      const cleared=clearedAtFor(c,me);
+      return {conversation:c._id,createdAt:{$gt:cleared&&cleared>since?cleared:since}};
+    });
+    const filter={$and:[{$or:scopes},{$or:[{expiresAt:null},{expiresAt:{$gt:new Date()}}]}],sender:{$ne:me},deletedBy:{$nin:[me]},readBy:{$nin:[me]},deliveredBy:{$nin:[me]}};
+    const messages=await Message.find(filter).populate('sender','name').sort({createdAt:1,_id:1}).limit(50).lean();
+    const {deliveredBy:pendingOnly,...unreadFilter}=filter;
+    const count=await Message.countDocuments(unreadFilter);
+    res.set('Cache-Control','no-store');
+    res.json({messages:messages.map(m=>{
+      const c=byId.get(String(m.conversation));
+      const sender=m.sender?.name||'Rosario Market';
+      return {type:c?.kind==='group'?'group_message':'chat_message',title:c?.kind==='group'?String(c.name||'Grupo')+' · '+sender:'Mensaje de '+sender,body:Array.from(m.text||'Te enviaron una imagen').slice(0,280).join(''),conversationId:String(m.conversation),messageId:String(m._id),recipient:String(me),url:'/chatpage?conversationId='+m.conversation,badgeCount:Math.max(1,count)};
+    })});
+  }catch(err){console.error('[chat pending delivery]',err.message);res.status(500).json({error:'No se pudo sincronizar mensajes pendientes'});}
 };
 
 // ─── GET /api/chat/conversations/:id/messages ─────────────────────────────────

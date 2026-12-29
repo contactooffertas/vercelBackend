@@ -8,6 +8,7 @@ const {
   startConversation,
   updatePresence,
   getConversations,
+  getPendingDelivery,
   getMessages,
   sendMessage,
   markAsRead,
@@ -40,6 +41,7 @@ router.delete('/browser-push',auth,browserRegistration.unregister);
 router.post('/presence', auth, updatePresence);
 router.post('/start',                           auth, startConversation);
 router.post('/groups',                          auth, createGroup);
+router.get('/pending-delivery', auth, getPendingDelivery);
 router.get('/conversations',                    auth, getConversations);
 router.get('/conversations/:id/messages',       auth, getMessages);
 router.post('/conversations/:id/read',          auth, markAsRead);

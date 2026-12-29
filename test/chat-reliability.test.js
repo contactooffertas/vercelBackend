@@ -173,3 +173,48 @@ test('history and unread previews respect the newest per-user cutoff, not the ot
   assert.equal(unreadFilter.createdAt.$gt.getTime(),b.getTime());
   assert.equal(res.body[0].lastMessage,null);
 });
+
+test('registered native chat receives exactly one high priority payload even if no immediate acknowledgment',async()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../utils/chatPush.js'),'utf8');
+  const packets=[], module={exports:{}};
+  const stubs={
+    './chatBrowserRegistration':{collection:()=>({find:()=>({toArray:async()=>[]})})},
+    'web-push':{},
+    '../models/pushsuscriptionmodel':{find:()=>({lean:async()=>[]})},
+    '../models/fcmDeviceModel':{find:()=>({lean:async()=>[{token:'phone',user:'recipient',inlineReply:true,pushReceipt:true}]})},
+    'firebase-admin/app':{cert:()=>({}),getApps:()=>[{}]},
+    'firebase-admin/messaging':{getMessaging:()=>({send:async p=>packets.push(p)})}
+  };
+  vm.runInNewContext(source,{module,console,process:{env:{FIREBASE_SERVICE_ACCOUNT_JSON:'{}'}},require:id=>id in stubs?stubs[id]:require(id)});
+  await module.exports.notifyChatUsers(['recipient'],{title:'Mensaje de Juan',body:'Hola',conversationId:'conv',messageId:'msg',url:'/chatpage?conversationId=conv'});
+  assert.equal(packets.length,1);
+  assert.equal(packets[0].notification,undefined);
+  assert.equal(packets[0].data.title,'Mensaje de Juan');
+  assert.equal(packets[0].data.body,'Hola');
+  assert.equal(packets[0].data.messageId,'msg');
+  assert.equal(packets[0].data.recipient,'recipient');
+  assert.equal(packets[0].android.priority,'high');
+  assert.equal(packets[0].android.ttl,86400000);
+  assert.equal(packets[0].android.collapseKey,undefined);
+});
+test('native recovery returns only messages scoped to the authenticated recipient and cutoff',async()=>{
+  const cutoff=new Date(Date.now()-60000);
+  let convFilter,msgFilter,countFilter;
+  const conv={_id:'conv',kind:'direct',clearedAtBy:[{user:'me',at:cutoff}]};
+  const c=controller({...simple,'../models/chatModel':{
+    Conversation:{find:q=>{convFilter=q;return {select(){return this},lean:async()=>[conv]}}},
+    Message:{find:q=>{msgFilter=q;return {populate(){return this},sort(){return this},limit(){return this},lean:async()=>[{_id:'message',conversation:'conv',sender:{name:'Juan'},text:'Hola'}]}} ,
+      countDocuments:async q=>{countFilter=q;return 3}}
+  }});
+  const res=response();res.set=()=>res;
+  await c.getPendingDelivery({user:{id:'me'},body:{recipient:'other'}},res);
+  assert.equal(convFilter.participants,'me');
+  assert.equal(msgFilter.sender.$ne,'me');
+  assert.equal(msgFilter.deliveredBy.$nin[0],'me');
+  assert.equal(msgFilter.readBy.$nin[0],'me');
+  assert.equal(msgFilter.$and[0].$or[0].createdAt.$gt.getTime(),cutoff.getTime());
+  assert.equal(countFilter.deliveredBy,undefined);
+  assert.equal(res.body.messages[0].title,'Mensaje de Juan');
+  assert.equal(res.body.messages[0].recipient,'me');
+  assert.equal(res.body.messages[0].badgeCount,3);
+});
