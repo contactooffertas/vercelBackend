@@ -8,12 +8,14 @@ const auth=require('../middleware/authMiddleware');
 const {findForbiddenInObjectAsync}=require('../utils/contentPolicy');
 const router=express.Router();
 const {ownsClip,changeVideoPause}=require('../utils/videoPause');
+const {viewerKey,recordView}=require('../utils/videoViews');
+let viewIndex;
 const oid=mongoose.Schema.Types.ObjectId;
 const schema=new mongoose.Schema({
   shop:{type:oid,required:true,index:true},owner:{type:oid,required:true},
   title:{type:String,required:true},asset:{type:String,required:true},duration:Number,
   status:{type:String,enum:['live','paused','review','deleted'],default:'live',index:true},
-  termsAt:Date,likes:[String],saved:[String],reporters:[String],reason:String,reportedAt:Date
+  views:{type:Number,default:0},termsAt:Date,likes:[String],saved:[String],reporters:[String],reason:String,reportedAt:Date
 },{timestamps:true});
 schema.index({status:1,_id:-1});
 schema.index({saved:1});
@@ -86,11 +88,16 @@ router.get('/',optional,route(async(req,res)=>{
   }
   if(scope==='review')match.status={$in:['review','deleted']};
   if(scope==='saved')match.saved=user;
+  const ranked=scope==='mine'&&req.query.sort==='views';
+  const totals=scope==='mine'?await Clip.aggregate([
+    {$match:{...match,status:{$ne:'deleted'}}},
+    {$group:{_id:null,views:{$sum:'$views'},videos:{$sum:1}}}
+  ]):[];
   // La misma semilla conserva el orden al pedir otra página de esta visita.
   const shuffle=scope==='feed'&&!req.query.id&&!req.query.q&&typeof req.query.mix==='string'&&/^[a-f0-9]{16}$/.test(req.query.mix);
-  const offset=shuffle&&/^\d{1,7}$/.test(req.query.before)?Number(req.query.before):0;
+  const offset=(shuffle||ranked)&&/^\d{1,7}$/.test(req.query.before)?Number(req.query.before):0;
   if(valid(req.query.id))match._id=new mongoose.Types.ObjectId(req.query.id);
-  else if(!shuffle&&valid(req.query.before))match._id={$lt:new mongoose.Types.ObjectId(req.query.before)};
+  else if(!shuffle&&!ranked&&valid(req.query.before))match._id={$lt:new mongoose.Types.ObjectId(req.query.before)};
   const filter={};
   if(scope==='feed'||scope==='saved'){
     filter['biz.blocked']={$ne:true};filter['biz.suspended']={$ne:true};
@@ -107,11 +114,16 @@ router.get('/',optional,route(async(req,res)=>{
   const rows=await Clip.aggregate([{$match:match},...(shuffle?[
       {$set:{mixRank:{$toHashedIndexKey:{$concat:[req.query.mix,{$toString:'$_id'}]}}}},
       {$sort:{mixRank:1,_id:1}}
+    ]:ranked?[
+      {$set:{views:{$ifNull:['$views',0]}}},{$sort:{views:-1,_id:-1}}
     ]:[{$sort:{_id:-1}}]),
     {$lookup:{from:Shop.collection.name,localField:'shop',foreignField:'_id',as:'biz'}},
     {$unwind:'$biz'},{$match:filter},...(offset?[{$skip:offset}]:[]),{$limit:13}]);
-  const items=rows.slice(0,12).map(c=>view(c,c.biz,user,scope==='review'));
-  res.json({items,next:rows.length>12?(shuffle?String(offset+12):items.at(-1).id):null,...(scope==='mine'?{plus:paid(shop),shop:shop.name}:{})});
+  const items=rows.slice(0,12).map(c=>({
+    ...view(c,c.biz,user,scope==='review'),
+    ...(scope==='mine'&&ownsClip(c,c.biz,user)?{views:c.views||0}:{})
+  }));
+  res.json({items,next:rows.length>12?((shuffle||ranked)?String(offset+12):items.at(-1).id):null,...(scope==='mine'?{plus:paid(shop),shop:shop.name,totalViews:totals[0]?.views||0,videoCount:totals[0]?.videos||0}:{})});
 }));
 router.get('/hidden',auth,member,route(async(req,res)=>{
   const h=await Hidden.findById(req.user.id).lean();
@@ -171,6 +183,18 @@ async function lookup(id){
   if(!s)throw unavailable();
   return {c,s};
 }
+router.post('/:id/view',optional,route(async(req,res)=>{
+  const {c,s}=await lookup(req.params.id);
+  if(c.status!=='live'||!active(s))throw unavailable();
+  const key=viewerKey(c,req.user?.id,req.body?.guest);
+  if(key && String(s.owner)!==req.user?.id){
+    const locks=mongoose.connection.collection('rm_video_view_windows');
+    viewIndex ||= locks.createIndex({expires:1},{expireAfterSeconds:0}).catch(e=>{viewIndex=null;throw e});
+    await viewIndex;
+    await recordView(Clip,locks,c,key);
+  }
+  res.json({ok:true});
+}));
 router.get('/:id/media',optional,route(async(req,res)=>{
   const {c,s}=await lookup(req.params.id);
   if(c.status==='deleted')throw unavailable();
