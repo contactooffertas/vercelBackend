@@ -9,12 +9,25 @@ const {getOfficialBusiness,OFFICIAL_NAME}=require('../utils/adminCommerce');
 
 // ─── Helpers privados ─────────────────────────────────────────────────────────
 
-async function _unreadCount(convId, userId) {
+function clearedAtFor(conv,userId) {
+  // Old concurrent clear requests could leave duplicate entries; use the newest.
+  let latest=null;
+  for(const entry of conv.clearedAtBy || []) {
+    if(String(entry.user)!==String(userId)||!entry.at)continue;
+    const at=new Date(entry.at);
+    if(Number.isFinite(at.getTime())&&(!latest||at>latest))latest=at;
+  }
+  return latest;
+}
+
+async function _unreadCount(convId, userId, clearedAt) {
   return Message.countDocuments({
     conversation: convId,
     readBy:       { $nin: [userId] },
     sender:       { $ne:  userId  },
     deletedBy:    { $nin: [userId] },
+    ...(clearedAt ? {createdAt:{$gt:clearedAt}} : {}),
+    $or: [{expiresAt:null},{expiresAt:{$gt:new Date()}}],
   });
 }
 
@@ -63,11 +76,11 @@ async function _formatConv(conv, userId, officialBusiness = null) {
     ? other?.chatLastSeenAt || null : null;
   // No publicar la presencia de todos los participantes ni de conversaciones bloqueadas.
   const publicParticipant = p => p ? {_id:p._id,name:p.name,avatar:p.avatar,logo:p.logo} : null;
-  const cleared = (conv.clearedAtBy || []).find(entry => entry.user?.toString() === userId.toString());
-  const last = conv.lastMessage && (!cleared?.at || new Date(conv.lastMessage.createdAt) > new Date(cleared.at))
+  const clearedAt = clearedAtFor(conv,userId);
+  const last = conv.lastMessage && (!clearedAt || new Date(conv.lastMessage.createdAt) > clearedAt)
     ? conv.lastMessage
     : null;
-  const uc   = await _unreadCount(conv._id, userId);
+  const uc   = await _unreadCount(conv._id, userId, clearedAt);
   const official = conv.kind !== "group" && other && officialBusiness && String(other._id) === String(officialBusiness.owner);
   const officialContact = official ? {id:String(officialBusiness._id),name:OFFICIAL_NAME,logo:officialBusiness.logo||""} : null;
 
@@ -76,6 +89,7 @@ async function _formatConv(conv, userId, officialBusiness = null) {
     participants: conv.participants.map(publicParticipant),
     other: publicParticipant(other),
     lastSeenAt,
+    clearedAt,
     ...(officialContact?{officialContact}:{}),
     kind: conv.kind || 'direct',
     name: conv.kind === 'group' ? conv.name : (other?.name || ''),
@@ -202,11 +216,11 @@ exports.getMessages = async (req, res) => {
     const conv = await Conversation.findOne({ _id: convId, participants: me });
     if (!conv) return res.status(404).json({ error: 'Conversación no encontrada' });
 
-    const cleared = (conv.clearedAtBy || []).find(entry => entry.user?.toString() === me.toString());
+    const clearedAt = clearedAtFor(conv,me);
     const msgs = await Message.find({
       conversation: convId,
       deletedBy:    { $nin: [me] },
-      ...(cleared?.at ? { createdAt: { $gt: cleared.at } } : {}),
+      ...(clearedAt ? { createdAt: { $gt: clearedAt } } : {}),
       $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],
     })
       .populate('sender', 'name avatar logo')
@@ -216,6 +230,7 @@ exports.getMessages = async (req, res) => {
 
     res.json({
       messages:      msgs.reverse(),
+      clearedAt,
       isBlocked:     conv.isBlocked     || false,
       blockedBy:     conv.blockedBy?.toString() || null,
       blockedAt:     conv.blockedAt     || null,
@@ -573,26 +588,37 @@ exports.unblockConversation = async (req, res) => {
 // ─── DELETE /api/chat/conversations/:id/messages — vaciar solo para mí ──────
 exports.clearConversation = async (req, res) => {
   try {
+    const mongoose=require('mongoose');
     const me = req.user?._id || req.user?.id;
-    const conv = await Conversation.findOne({ _id: req.params.id, participants: me });
-    if (!conv) return res.status(404).json({ error: 'Conversación no encontrada' });
-    const now = new Date();
-    await Conversation.updateOne(
-      { _id: conv._id },
-      { $pull: { clearedAtBy: { user: me } } }
+    if(!me || !mongoose.Types.ObjectId.isValid(me))return res.sendStatus(401);
+    if(!mongoose.Types.ObjectId.isValid(req.params.id))return res.status(400).json({error:'Conversación inválida'});
+    const userId=String(me);
+    // A single atomic update keeps other participants' history intact. Use the
+    // database clock so simultaneous clear requests cannot leave a missing cutoff.
+    const conv=await Conversation.findOneAndUpdate(
+      {_id:req.params.id,participants:me},
+      [{$set:{clearedAtBy:{$concatArrays:[
+        {$filter:{input:{$ifNull:['$clearedAtBy',[]]},as:'entry',cond:{$ne:[{$toString:'$$entry.user'},userId]}}},
+        [{user:new mongoose.Types.ObjectId(userId),at:'$$NOW'}]
+      ]}}}],
+      {returnDocument:"after",updatePipeline:true,timestamps:false}
     );
-    await Conversation.updateOne(
-      { _id: conv._id },
-      { $push: { clearedAtBy: { user: me, at: now } } }
-    );
-    await Message.updateMany(
-      { conversation: conv._id, sender: { $ne: me }, readBy: { $nin: [me] } },
-      { $addToSet: { readBy: me } }
-    );
-    res.json({ ok: true, clearedAt: now });
-  } catch (err) {
-    console.error('[chat] clearConversation:', err);
-    res.status(500).json({ error: 'Error al vaciar conversación' });
+    if(!conv)return res.status(404).json({error:'Conversación no encontrada'});
+    const clearedAt=clearedAtFor(conv,me);
+    if(!clearedAt)throw new Error('No se registró el vaciado');
+    // Only historical messages may be marked for this user. A message arriving
+    // after the cutoff must not be marked as read or hidden by this operation.
+    // The persisted cutoff is authoritative even if this secondary update fails.
+    try{
+      await Message.updateMany(
+        {conversation:conv._id,createdAt:{$lte:clearedAt},sender:{$ne:me},readBy:{$nin:[me]}},
+        {$addToSet:{readBy:me}}
+      );
+    }catch(err){console.warn('[chat] clear unread cleanup:',err.message)}
+    res.json({ok:true,clearedAt});
+  }catch(err){
+    console.error('[chat] clearConversation:',err);
+    res.status(500).json({error:'No se pudo vaciar el chat. Intentá nuevamente.'});
   }
 };
 

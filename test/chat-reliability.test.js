@@ -118,3 +118,58 @@ test('dedicated chat browser registration prevents duplicate and former account 
   assert.equal((await module.exports.notifyChatUsers(['new-account'],notification)).webDelivered,1);
   assert.equal(sends.length,1);
 });
+
+test('clear chat uses one authenticated atomic update, preserves the other account and only clears old unread messages',async()=>{
+  const cutoff=new Date('2026-12-29T16:00:00Z');
+  const older=new Date('2026-12-29T15:00:00Z');
+  let operation,readUpdate;
+  class ObjectId{constructor(v){this.value=v}toString(){return this.value}static isValid(v){return !!v}}
+  const Conversation={findOneAndUpdate:async(filter,pipeline,options)=>{
+    operation={filter,pipeline,options};
+    // Simulate Mongo's user-specific filter and database time.
+    return {_id:'conv',clearedAtBy:[{user:'other',at:older},{user:'me',at:cutoff}]};
+  }};
+  const c=controller({...simple,mongoose:{Types:{ObjectId}},'../models/chatModel':{
+    Conversation,Message:{updateMany:async(...args)=>{readUpdate=args}}
+  }});
+  const res=response();
+  await c.clearConversation({user:{id:'me'},params:{id:'conv'},body:{user:'other'}},res);
+  assert.equal(res.body.ok,true);
+  assert.equal(res.body.clearedAt.getTime(),cutoff.getTime());
+  assert.equal(operation.filter.participants,'me');
+  assert.equal(operation.filter._id,'conv');
+  assert.equal(operation.options.updatePipeline,true); // Mongoose 9 requires this
+  assert.equal(operation.options.returnDocument,'after');
+  assert.equal(operation.options.timestamps,false);
+  const [preserveOthers,mine]=operation.pipeline[0].$set.clearedAtBy.$concatArrays;
+  assert.equal(preserveOthers.$filter.cond.$ne[1],'me');
+  assert.equal(String(mine[0].user),'me');
+  assert.equal(mine[0].at,'$$NOW');
+  assert.equal(readUpdate[0].createdAt.$lte.getTime(),cutoff.getTime());
+  assert.equal(readUpdate[1].$addToSet.readBy,'me');
+});
+test('clearing a conversation not belonging to this account does not modify messages',async()=>{
+  class ObjectId{static isValid(){return true}constructor(v){this.v=v}}
+  const c=controller({...simple,mongoose:{Types:{ObjectId}},'../models/chatModel':{Conversation:{findOneAndUpdate:async()=>null},Message:{updateMany:async()=>{throw Error('must not update')}}}});
+  const res=response();await c.clearConversation({user:{id:'me'},params:{id:'other-conv'}},res);
+  assert.equal(res.statusCode,404);
+});
+test('history and unread previews respect the newest per-user cutoff, not the other participant cutoff',async()=>{
+  const a=new Date('2026-12-29T15:00:00Z'),b=new Date('2026-12-29T16:00:00Z');
+  const conv={_id:'conv',participants:[{_id:'me'},{_id:'other'}],clearedAtBy:[{user:'me',at:a},{user:'other',at:a},{user:'me',at:b}],lastMessage:{text:'old',createdAt:a}};
+  let filter,unreadFilter;
+  const messages={populate(){return this},sort(){return this},skip(){return this},limit(){return Promise.resolve([])}};
+  const conversations={populate(){return this},sort(){return Promise.resolve([conv])}};
+  const c=controller({...simple,mongoose:{Types:{ObjectId:{isValid:()=>true}}},'../models/chatModel':{Conversation:{findOne:async()=>conv,find:()=>conversations},Message:{find:q=>{filter=q;return messages},countDocuments:async q=>{unreadFilter=q;return 0}}}});
+  let res=response();
+  await c.getMessages({user:{id:'me'},params:{id:'conv'},query:{}},res);
+  assert.equal(filter.createdAt.$gt.getTime(),b.getTime());
+  assert.equal(res.body.clearedAt.getTime(),b.getTime());
+  res=response();
+  await c.getMessages({user:{id:'other'},params:{id:'conv'},query:{}},res);
+  assert.equal(filter.createdAt.$gt.getTime(),a.getTime());
+  res=response();
+  await c.getConversations({user:{id:'me'}},res);
+  assert.equal(unreadFilter.createdAt.$gt.getTime(),b.getTime());
+  assert.equal(res.body[0].lastMessage,null);
+});
