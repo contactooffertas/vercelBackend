@@ -137,6 +137,14 @@ exports.geocodePredictive = async (req, res) => {
 exports.upsertBusiness = async (req, res) => {
   console.log("💾 [upsertBusiness] Hit → user:", req.user?.id, "| body:", req.body);
   try {
+    // La identidad se comprueba antes de cargar imágenes o persistir cambios.
+    const official = await isAdminCommerceId(req.user.id);
+    let businessName;
+    try { businessName = resolveBusinessName(req.body.name, official); }
+    catch(error) {
+      if (req.file?.path) fs.unlink(req.file.path,()=>{});
+      return res.status(error.status || 400).json({message:error.message});
+    }
     let logoUrl, logoPublicId;
     if (req.file) {
       const existing = await Business.findOne({ owner: req.user.id });
@@ -184,15 +192,17 @@ exports.upsertBusiness = async (req, res) => {
 
     const location   = { type: "Point", coordinates: [lng, lat] };
     const updateData = {
-      name: req.body.name, description: req.body.description,
+      name: businessName, description: req.body.description,
       city: req.body.city, phone, address, location, categories,
       owner: req.user.id,
       ...(logoUrl && { logo: logoUrl, logoPublicId }),
     };
 
-    const business = await Business.findOneAndUpdate(
-      { owner: req.user.id }, updateData, { new: true, upsert: true }
-    );
+    // Para la cuenta oficial, reutilizar su negocio existente; si aún no tiene,
+    // usar un identificador estable para impedir dos altas simultáneas.
+    const currentOfficial = official ? await Business.findOne({owner:req.user.id}).sort({_id:1}).select("_id").lean() : null;
+    const filter = official ? {owner:req.user.id,_id:currentOfficial?._id || req.user.id} : {owner:req.user.id};
+    const business = await Business.findOneAndUpdate(filter, updateData, { new:true, upsert:true, runValidators:true });
     console.log("✅ [upsertBusiness] Guardado → id:", business._id);
 
     await User.findByIdAndUpdate(req.user.id, { lat, lng, locationEnabled: true, businessId: business._id });
@@ -664,20 +674,22 @@ exports.resolveBusinessAppeal = async (req, res) => {
 
 
 const { isSafeHttpsUrl, paymentMode } = require("../utils/externalPayment");
-const { accountFilter, isAdminCommerceId } = require("../utils/adminCommerce");
+const { isAdminCommerceId, OFFICIAL_NAME, resolveBusinessName, getOfficialBusiness } = require("../utils/adminCommerce");
 
 exports.getAdminCommerceCapability = async (req,res) => {
   try {
     const enabled = await isAdminCommerceId(req.user.id);
-    const business = enabled ? await Business.findOne({owner:req.user.id}).select("_id").lean() : null;
-    res.set("Cache-Control","no-store").json({enabled,businessId:business ? String(business._id) : null});
+    const business = enabled ? await Business.findOne({owner:req.user.id}).sort({_id:1}).select("_id name").lean() : null;
+    // Migración idempotente del nombre de su negocio existente, solo al autenticar
+    // la cuenta autorizada. No se crea un comercio sin los datos de alta.
+    if (business && business.name !== OFFICIAL_NAME) await Business.updateOne({_id:business._id,owner:req.user.id},{$set:{name:OFFICIAL_NAME}});
+    res.set("Cache-Control","no-store").json({enabled,businessId:business ? String(business._id) : null,officialName:enabled?OFFICIAL_NAME:null});
   } catch { res.status(503).json({message:"No se pudo comprobar la cuenta."}); }
 };
 exports.getAdminContactBusiness = async (_req,res) => {
   try {
-    const account = await User.findOne(accountFilter).select("_id").lean();
-    const business = account ? await Business.findOne({owner:account._id,blocked:{$ne:true},suspended:{$ne:true}}).select("_id").lean() : null;
-    res.set("Cache-Control","no-store").json({businessId:business ? String(business._id) : null});
+    const business = await getOfficialBusiness();
+    res.set("Cache-Control","no-store").json({businessId:business ? String(business._id) : null,officialName:OFFICIAL_NAME});
   } catch { res.status(503).json({message:"No se pudo comprobar el comercio."}); }
 };
 

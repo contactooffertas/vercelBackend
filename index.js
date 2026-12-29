@@ -38,7 +38,7 @@ const app = express();
 // En Vercel la conexión puede tardar al iniciar una función fría.
 // No dejamos que un fallo transitorio derribe toda la API: cada ruta crítica
 // vuelve a asegurar la conexión antes de consultar MongoDB.
-connectDB().catch((err) => {
+connectDB().then(()=>require("./utils/adminCommerce").ensureOfficialBusinessName().catch(err=>console.error("No se pudo actualizar el nombre oficial:",err.message))).catch((err) => {
   console.error("❌ MongoDB al iniciar:", err.message);
 });
 

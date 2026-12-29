@@ -29,8 +29,11 @@ exports.upsertMine = async (req, res) => {
     const body = req.body || {};
     const trades = cleanArray(body.trades);
     if (!body.displayName?.trim() || !trades.length) return res.status(400).json({ message: 'Nombre y al menos un oficio son obligatorios' });
+    const {isReservedBusinessName,isAdminCommerceId,RESERVED_NAME_MESSAGE,OFFICIAL_NAME}=require("../utils/adminCommerce");
+    const reserved=isReservedBusinessName(body.displayName);
+    if(reserved && !await isAdminCommerceId(req.user.id))return res.status(409).json({message:RESERVED_NAME_MESSAGE});
     const update = {
-      displayName: body.displayName.trim(), gender: ['male','female'].includes(body.gender) ? body.gender : '', headline: String(body.headline || '').trim(), bio: String(body.bio || '').trim(),
+      displayName: reserved?OFFICIAL_NAME:body.displayName.trim(), gender: ['male','female'].includes(body.gender) ? body.gender : '', headline: String(body.headline || '').trim(), bio: String(body.bio || '').trim(),
       trades, serviceArea: ['technical','care','general'].includes(body.serviceArea) ? body.serviceArea : 'technical',
       careSettings: cleanArray(body.careSettings).filter(x => ['home','hospital','clinic','overnight','hourly'].includes(x)),
       professionalRegistration: String(body.professionalRegistration || '').trim(), backgroundCheck: body.backgroundCheck === true || body.backgroundCheck === 'true',

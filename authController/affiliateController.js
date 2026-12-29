@@ -129,11 +129,14 @@ exports.submitSellerApplication = async (req, res) => {
       return res.status(400).json({ message: 'Faltan campos obligatorios del formulario' });
     }
 
+    const {isReservedBusinessName,isAdminCommerceId,RESERVED_NAME_MESSAGE,OFFICIAL_NAME}=require("../utils/adminCommerce");
+    const reserved=isReservedBusinessName(businessName);
+    if(reserved && !await isAdminCommerceId(userId))return res.status(409).json({message:RESERVED_NAME_MESSAGE});
     const application = await AffiliateSellerApplication.findOneAndUpdate(
       { user: userId },
       {
         user: userId,
-        businessName,
+        businessName: reserved ? OFFICIAL_NAME : businessName,
         contactName,
         email,
         phone,

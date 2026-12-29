@@ -730,7 +730,10 @@ exports.updateProfile = async (req, res) => {
     if (businessName !== undefined) {
       const value = String(businessName).trim();
       if (!value) return res.status(400).json({ message: 'El nombre del negocio no puede estar vacío' });
-      update.businessName = value;
+      const {isReservedBusinessName,isAdminCommerceId,RESERVED_NAME_MESSAGE,OFFICIAL_NAME}=require("../utils/adminCommerce");
+      const reserved=isReservedBusinessName(value);
+      if(reserved && !await isAdminCommerceId(sellerId))return res.status(409).json({message:RESERVED_NAME_MESSAGE});
+      update.businessName = reserved?OFFICIAL_NAME:value;
     }
     if (contactName !== undefined) {
       const value = String(contactName).trim();

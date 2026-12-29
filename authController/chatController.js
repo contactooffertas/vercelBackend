@@ -5,6 +5,7 @@ const fs         = require('fs');
 const { Conversation, Message } = require('../models/chatModel');
 const cloudinary = require('../config/cloudinary');
 const { findForbiddenInObject } = require('../utils/contentPolicy');
+const {getOfficialBusiness,OFFICIAL_NAME}=require('../utils/adminCommerce');
 
 // ─── Helpers privados ─────────────────────────────────────────────────────────
 
@@ -54,7 +55,7 @@ async function destroyChatImage(publicId) {
   });
 }
 
-async function _formatConv(conv, userId) {
+async function _formatConv(conv, userId, officialBusiness = null) {
   const other = conv.participants.find(
     p => p._id.toString() !== userId.toString()
   );
@@ -63,11 +64,14 @@ async function _formatConv(conv, userId) {
     ? conv.lastMessage
     : null;
   const uc   = await _unreadCount(conv._id, userId);
+  const official = conv.kind !== "group" && other && officialBusiness && String(other._id) === String(officialBusiness.owner);
+  const officialContact = official ? {id:String(officialBusiness._id),name:OFFICIAL_NAME,logo:officialBusiness.logo||""} : null;
 
   return {
     _id:          conv._id,
     participants: conv.participants,
     other,
+    ...(officialContact?{officialContact}:{}),
     kind: conv.kind || 'direct',
     name: conv.kind === 'group' ? conv.name : (other?.name || ''),
     avatar: conv.kind === 'group' ? conv.avatar : (other?.avatar || other?.logo || ''),
@@ -126,7 +130,7 @@ exports.startConversation = async (req, res) => {
       await Conversation.updateOne({ _id: conv._id }, { $pull: { deletedBy: me } });
     }
 
-    res.json(await _formatConv(conv, me));
+    res.json(await _formatConv(conv, me, await getOfficialBusiness().catch(()=>null)));
   } catch (err) {
     console.error('[chat] startConversation ERROR:', err.message);
     res.status(500).json({ error: err.message || 'Error al iniciar conversación' });
@@ -156,7 +160,8 @@ exports.getConversations = async (req, res) => {
       .populate({ path: 'lastMessage', select: 'text image createdAt' })
       .sort({ updatedAt: -1 });
 
-    const result = await Promise.all(convs.map(c => _formatConv(c, me)));
+    const official = await getOfficialBusiness().catch(()=>null);
+    const result = await Promise.all(convs.map(c => _formatConv(c, me, official)));
     res.json(result);
   } catch (err) {
     console.error('[chat] getConversations:', err);
