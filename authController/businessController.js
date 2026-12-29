@@ -143,7 +143,7 @@ exports.upsertBusiness = async (req, res) => {
       if (existing?.logoPublicId) await cloudinary.uploader.destroy(existing.logoPublicId);
       const result = await cloudinary.uploader.upload(req.file.path, {
         folder: "businesses/logos",
-        transformation: [{ width: 400, height: 400, crop: "fill", gravity: "face" }],
+        transformation: [{ width: 1200, height: 1200, crop: "limit", quality: "auto:good" }],
       });
       logoUrl      = result.secure_url;
       logoPublicId = result.public_id;

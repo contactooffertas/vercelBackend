@@ -108,7 +108,7 @@ exports.updateAvatar = async (req, res) => {
 
     const result = await cloudinary.uploader.upload(req.file.path, {
       folder: 'users/avatars',
-      transformation: [{ width: 300, height: 300, crop: 'fill', gravity: 'face' }],
+      transformation: [{ width: 1200, height: 1200, crop: 'limit', quality: 'auto:good' }],
     });
     uploadedPublicId = result.public_id;
 

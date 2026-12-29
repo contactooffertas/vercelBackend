@@ -72,7 +72,7 @@ exports.upsertMine = async (req, res) => {
       update.verifiedAt = null;
     }
     if (req.file) {
-      const uploaded = await cloudinary.uploader.upload(req.file.path, { folder: 'service-providers', transformation: [{ width: 600, height: 600, crop: 'fill', gravity: 'face' }] });
+      const uploaded = await cloudinary.uploader.upload(req.file.path, { folder: 'service-providers', transformation: [{ width: 1200, height: 1200, crop: 'limit', quality: 'auto:good' }] });
       update.avatar = uploaded.secure_url; update.avatarPublicId = uploaded.public_id;
       if (current?.avatarPublicId) await cloudinary.uploader.destroy(current.avatarPublicId).catch(() => null);
     }
