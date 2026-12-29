@@ -172,6 +172,14 @@ router.post('/',auth,member,route(async(req,res)=>{
       throw error(422,'No se pudo normalizar el video a 90 segundos. Probá otro archivo.');
     if(!paid(await shopOf(req.user.id)))throw unavailable();
     const c=await Clip.create({owner:req.user.id,shop:s._id,title,asset:result.public_id,duration:Math.min(90,Math.ceil(result.duration)),termsAt:new Date()});
+    if(active(s) && c.status==='live'){
+      try{
+        const followers=await User.find({followingBusinesses:s._id,_id:{$ne:req.user.id}}).select('_id').lean();
+        if(followers.length) await require('./pushRoute').notifyUsers(followers.map(u=>String(u._id)),{
+          title:`Nuevo video de ${s.name}`,body:c.title,url:`/videos?v=${c._id}`,tag:`video-${c._id}`,type:'video'
+        });
+      }catch(e){ console.warn('[videos] No se pudo notificar a seguidores',e.name); }
+    }
     res.status(201).json(view(c,s,req.user.id));
   }catch(e){await removeAsset(result.public_id);throw e}
 }));
