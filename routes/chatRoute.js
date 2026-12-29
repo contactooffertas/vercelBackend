@@ -34,6 +34,9 @@ const upload = multer({
   },
 });
 
+const browserRegistration=require('../utils/chatBrowserRegistration');
+router.post('/browser-push',auth,browserRegistration.register);
+router.delete('/browser-push',auth,browserRegistration.unregister);
 router.post('/presence', auth, updatePresence);
 router.post('/start',                           auth, startConversation);
 router.post('/groups',                          auth, createGroup);

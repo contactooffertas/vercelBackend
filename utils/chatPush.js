@@ -4,6 +4,7 @@ const webpush = require('web-push');
 const PushSub = require('../models/pushsuscriptionmodel');
 const FcmDevice = require('../models/fcmDeviceModel');
 const {randomBytes} = require('node:crypto');
+const {collection:chatWebDevices}=require('./chatBrowserRegistration');
 
 function messagingClient() {
   const {cert,getApps,initializeApp} = require('firebase-admin/app');
@@ -25,11 +26,21 @@ async function notifyChatUsers(userIds,data) {
   const type=data.type==='group_message'?'group_message':'chat_message';
   const base={title,body,url:String(data.url),conversationId:String(data.conversationId),messageId:String(data.messageId),type,tag,badgeCount:String(badgeCount),icon:'',image:''};
   const web=async()=>{
-    const subs=await PushSub.find(query).lean();
+    const dedicated=await chatWebDevices().find(query).toArray();
+    const legacy=await PushSub.find(query).lean();
+    // Preserve registrations from older website versions, but never send twice
+    // to an endpoint that now belongs to the dedicated chat registration.
+    const legacyEndpoints=legacy.map(d=>d.subscription?.endpoint).filter(Boolean);
+    const migrated=legacyEndpoints.length?await chatWebDevices().find({_id:{$in:legacyEndpoints}},{projection:{_id:1}}).toArray():[];
+    const owned=new Set(migrated.map(x=>x._id));
+    const subs=[...dedicated.map(doc=>({doc,dedicated:true})),...legacy.filter(doc=>!owned.has(doc.subscription?.endpoint)).map(doc=>({doc,dedicated:false}))];
     const payload=JSON.stringify({...base,badgeCount,icon:'https://www.rosariomarket.com.ar/assets/offerton-192.png',badge:'https://www.rosariomarket.com.ar/assets/offerton-192.png',renotify:true,vibrate:[180,80,180]});
-    const results=await Promise.allSettled(subs.map(async doc=>{
-      try { await webpush.sendNotification(doc.subscription,payload);return true; }
-      catch(err){if([404,410].includes(err.statusCode))await PushSub.deleteOne({_id:doc._id});return false;}
+    const results=await Promise.allSettled(subs.map(async ({doc,dedicated})=>{
+      try { await webpush.sendNotification(doc.subscription,payload,{TTL:86400,urgency:"high"});return true; }
+      catch(err){if([404,410].includes(err.statusCode)){
+        if(dedicated)await chatWebDevices().deleteOne({_id:doc._id,user:doc.user});
+        else await PushSub.deleteOne({_id:doc._id,user:doc.user,"subscription.endpoint":doc.subscription.endpoint});
+      }return false;}
     }));
     return results.filter(r=>r.status==='fulfilled'&&r.value).length;
   };
