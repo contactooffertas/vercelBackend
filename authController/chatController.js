@@ -94,6 +94,12 @@ exports.startConversation = async (req, res) => {
     if (!me) return res.status(401).json({ error: 'Usuario no autenticado correctamente' });
 
     let other = req.body.participantId;
+    if (req.body.businessId) {
+      if (!mongoose.Types.ObjectId.isValid(req.body.businessId)) return res.status(400).json({error:"Negocio inválido"});
+      const shop = await require("../models/businessModel").findOne({_id:req.body.businessId,blocked:{$ne:true},suspended:{$ne:true}}).select("owner").lean();
+      if (!shop || !await require("../utils/adminCommerce").isAdminCommerceId(shop.owner)) return res.status(404).json({error:"Contacto no disponible"});
+      other = String(shop.owner);
+    }
     if (other && typeof other === 'object') other = other._id;
     if (other) other = other.toString().trim();
 

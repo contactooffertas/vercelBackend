@@ -29,7 +29,7 @@ exports.getProfile = async (req, res) => {
     if (!user) return res.status(404).json({ message: 'Usuario no encontrado' });
 
     let productCount = 0;
-    if (user.role === 'seller') {
+    if (user.role === 'seller' || require('../utils/adminCommerce').isAdminCommerceAccount(user)) {
       const business = await Business.findOne({ owner: req.user.id });
       if (business) {
         productCount = await Product.countDocuments({ businessId: business._id });

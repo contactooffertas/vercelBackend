@@ -195,7 +195,7 @@ exports.upsertBusiness = async (req, res) => {
     );
     console.log("✅ [upsertBusiness] Guardado → id:", business._id);
 
-    await User.findByIdAndUpdate(req.user.id, { lat, lng, locationEnabled: true });
+    await User.findByIdAndUpdate(req.user.id, { lat, lng, locationEnabled: true, businessId: business._id });
     await syncProductsLocation(business._id, lng, lat);
 
     res.json(business);
@@ -663,14 +663,23 @@ exports.resolveBusinessAppeal = async (req, res) => {
 };
 
 
-function isSafeHttpsUrl(value) {
+const { isSafeHttpsUrl, paymentMode } = require("../utils/externalPayment");
+const { accountFilter, isAdminCommerceId } = require("../utils/adminCommerce");
+
+exports.getAdminCommerceCapability = async (req,res) => {
   try {
-    const url = new URL(String(value || "").trim());
-    return url.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
+    const enabled = await isAdminCommerceId(req.user.id);
+    const business = enabled ? await Business.findOne({owner:req.user.id}).select("_id").lean() : null;
+    res.set("Cache-Control","no-store").json({enabled,businessId:business ? String(business._id) : null});
+  } catch { res.status(503).json({message:"No se pudo comprobar la cuenta."}); }
+};
+exports.getAdminContactBusiness = async (_req,res) => {
+  try {
+    const account = await User.findOne(accountFilter).select("_id").lean();
+    const business = account ? await Business.findOne({owner:account._id,blocked:{$ne:true},suspended:{$ne:true}}).select("_id").lean() : null;
+    res.set("Cache-Control","no-store").json({businessId:business ? String(business._id) : null});
+  } catch { res.status(503).json({message:"No se pudo comprobar el comercio."}); }
+};
 
 function mercadoPagoConfigured() {
   return Boolean(process.env.MP_CLIENT_ID && process.env.MP_CLIENT_SECRET && process.env.MP_REDIRECT_URI);
@@ -678,7 +687,7 @@ function mercadoPagoConfigured() {
 
 exports.getMyPaymentSettings = async (req, res) => {
   try {
-    const business = await Business.findOne({ owner: req.user.id }).select("paymentMethods name").lean();
+    const business = await Business.findOne({ owner: req.user.id }).select("paymentMethods name mercadoPagoConnection.connectedAt").lean();
     if (!business) return res.status(404).json({ message: "No existe negocio" });
     res.json({
       businessId: business._id,
@@ -721,7 +730,7 @@ exports.updateMyPaymentSettings = async (req, res) => {
     };
 
     for (const [provider, config] of Object.entries(next)) {
-      if (config.enabled && !isSafeHttpsUrl(config.paymentLink)) {
+      if ((config.paymentLink && !isSafeHttpsUrl(config.paymentLink)) || (config.enabled && !paymentMode(config, provider === "mercadopago" && Boolean(business.mercadoPagoConnection?.connectedAt)))) {
         return res.status(400).json({
           message: `Ingresá un link HTTPS válido para ${provider === "bna" ? "BNA +Pagos Nación" : provider === "santafe" ? "Banco Santa Fe / PlusPagos" : "Mercado Pago"}.`,
         });
@@ -751,17 +760,17 @@ exports.getPublicPaymentMethods = async (req, res) => {
       businessName: business.name,
       methods: {
         bna: {
-          enabled: Boolean(methods.bna?.enabled && methods.bna?.paymentLink),
-          paymentLink: methods.bna?.enabled ? methods.bna?.paymentLink || "" : "",
+          enabled: Boolean(paymentMode(methods.bna, false)),
+          paymentLink: methods.bna?.enabled && isSafeHttpsUrl(methods.bna?.paymentLink) ? methods.bna.paymentLink : "",
         },
         santafe: {
-          enabled: Boolean(methods.santafe?.enabled && methods.santafe?.paymentLink),
-          paymentLink: methods.santafe?.enabled ? methods.santafe?.paymentLink || "" : "",
+          enabled: Boolean(paymentMode(methods.santafe, false)),
+          paymentLink: methods.santafe?.enabled && isSafeHttpsUrl(methods.santafe?.paymentLink) ? methods.santafe.paymentLink : "",
         },
         mercadopago: {
-          enabled: Boolean(methods.mercadopago?.enabled && (business.mercadoPagoConnection?.connectedAt || methods.mercadopago?.paymentLink)),
-          automatic: Boolean(methods.mercadopago?.enabled && business.mercadoPagoConnection?.connectedAt),
-          paymentLink: methods.mercadopago?.enabled ? methods.mercadopago?.paymentLink || "" : "",
+          enabled: Boolean(paymentMode(methods.mercadopago, Boolean(business.mercadoPagoConnection?.connectedAt))),
+          automatic: paymentMode(methods.mercadopago, Boolean(business.mercadoPagoConnection?.connectedAt)) === "automatic",
+          paymentLink: methods.mercadopago?.enabled && isSafeHttpsUrl(methods.mercadopago?.paymentLink) ? methods.mercadopago.paymentLink : "",
         },
       },
     });

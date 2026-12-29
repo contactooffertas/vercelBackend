@@ -4,6 +4,7 @@ const router   = express.Router();
 const auth     = require("../middleware/authMiddleware");
 const Order    = require("../models/orderModel");
 const Business = require("../models/businessModel");
+const { isSafeHttpsUrl, paymentMode } = require("../utils/externalPayment");
 const { validAccessToken } = require("../utils/mercadoPagoOAuth");
 const { needsDeliveryReview, mayRequestDeliveryReview } = require("../utils/orderLifecycle");
 
@@ -199,13 +200,19 @@ router.post("/:id/payment/start", auth, async (req, res) => {
       return res.status(403).json({ message: "No autorizado" });
     }
 
+    if (!["pending","confirmed"].includes(order.status) || ["verifying","paid","refunded"].includes(order.payment?.status)) return res.status(409).json({message:"Este pedido ya no admite iniciar otro pago."});
+    if (order.payment?.status === "pending" && order.payment?.method !== "direct") {
+      if (order.payment.method === provider && isSafeHttpsUrl(order.payment.providerUrl)) return res.json({redirectUrl:order.payment.providerUrl,amount:order.total,paymentStatus:"pending"});
+      return res.status(409).json({message:"Ya hay un pago pendiente. Verificá el estado antes de iniciar otro."});
+    }
     const business = await Business.findById(order.businessId)
-      .select("paymentMethods name mercadoPagoConnection.connectedAt +mercadoPagoConnection.accessToken +mercadoPagoConnection.refreshToken mercadoPagoConnection.expiresAt");
-    if (!business) return res.status(404).json({ message: "Negocio no encontrado" });
+      .select("blocked suspended paymentMethods name mercadoPagoConnection.connectedAt +mercadoPagoConnection.accessToken +mercadoPagoConnection.refreshToken mercadoPagoConnection.expiresAt");
+    if (!business || business.blocked || business.suspended) return res.status(404).json({ message: "Negocio no encontrado" });
 
     const config = business.paymentMethods?.[provider];
-    const automaticMercadoPago = provider === "mercadopago" && Boolean(business.mercadoPagoConnection?.connectedAt);
-    if (!config?.enabled || (!automaticMercadoPago && !config?.paymentLink)) {
+    const mode = paymentMode(config, provider === "mercadopago" && Boolean(business.mercadoPagoConnection?.connectedAt));
+    const automaticMercadoPago = mode === "automatic";
+    if (!mode) {
       return res.status(400).json({ message: "Este negocio no tiene habilitado ese medio de pago." });
     }
 
@@ -250,6 +257,7 @@ router.post("/:id/payment/start", auth, async (req, res) => {
       preferenceId = preference.id || "";
     }
 
+    if (!isSafeHttpsUrl(redirectUrl)) return res.status(400).json({message:"El enlace de pago no es válido."});
     order.payment.method = provider;
     order.payment.status = "pending";
     order.payment.providerUrl = redirectUrl;
@@ -294,6 +302,7 @@ router.patch("/:id/payment/returned", auth, async (req, res) => {
     }
 
     if(order.payment.status==="verifying") return res.json({payment:order.payment});
+    if (order.payment.status !== "pending" || !["pending","confirmed"].includes(order.status)) return res.status(409).json({message:"No hay un pago pendiente para informar."});
     order.payment.status = "verifying";
     order.payment.returnedAt = new Date();
     order.sellerSeenAt = null;

@@ -4,6 +4,7 @@ const multer=require('multer');
 const cloud=require('../config/cloudinary');
 const User=require('../models/userModel');
 const Shop=require('../models/businessModel');
+const {isAdminCommerceId}=require('../utils/adminCommerce');
 const auth=require('../middleware/authMiddleware');
 const {findForbiddenInObjectAsync}=require('../utils/contentPolicy');
 const router=express.Router();
@@ -30,7 +31,7 @@ const route=fn=>async(req,res)=>{try{await fn(req,res)}catch(e){
 }};
 const unavailable=()=>error(404,'Video no disponible.');
 const active=s=>s&&!s.blocked&&!s.suspended;
-const paid=s=>!!(active(s)&&s.cuotaSuscriptor&&(!s.fechaFinaliza||+new Date(s.fechaFinaliza)>=Date.now()));
+const paid=async s=>!!(active(s)&&((s.cuotaSuscriptor&&(!s.fechaFinaliza||+new Date(s.fechaFinaliza)>=Date.now()))||await isAdminCommerceId(s.owner)));
 const optional=(req,res,next)=>req.headers.authorization?auth(req,res,next):next();
 const member=async(req,res,next)=>{
   try{
@@ -123,7 +124,7 @@ router.get('/',optional,route(async(req,res)=>{
     ...view(c,c.biz,user,scope==='review'),
     ...(scope==='mine'&&ownsClip(c,c.biz,user)?{views:c.views||0}:{})
   }));
-  res.json({items,next:rows.length>12?((shuffle||ranked)?String(offset+12):items.at(-1).id):null,...(scope==='mine'?{plus:paid(shop),shop:shop.name,totalViews:totals[0]?.views||0,videoCount:totals[0]?.videos||0}:{})});
+  res.json({items,next:rows.length>12?((shuffle||ranked)?String(offset+12):items.at(-1).id):null,...(scope==='mine'?{plus:await paid(shop),adminCommerce:await isAdminCommerceId(shop.owner),shop:shop.name,totalViews:totals[0]?.views||0,videoCount:totals[0]?.videos||0}:{})});
 }));
 router.get('/hidden',auth,member,route(async(req,res)=>{
   const h=await Hidden.findById(req.user.id).lean();
@@ -139,7 +140,7 @@ router.put('/hidden/:shop',auth,member,route(async(req,res)=>{
 const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:3900000,files:1,fields:6,fieldSize:512}}).single('clip');
 router.post('/',auth,member,route(async(req,res)=>{
   const s=await shopOf(req.user.id);
-  if(!paid(s))throw error(403,'Necesitás una tienda activa con suscripción Plus vigente.');
+  if(!await paid(s))throw error(403,'Necesitás una tienda activa con suscripción Plus vigente.');
   await new Promise((resolve,reject)=>upload(req,res,err=>err?reject(error(413,'El archivo supera el límite. Probá un video más corto.')):resolve()));
   const title=await checkTitle(req.body.title);
   if(req.body.terms!=='v1'||!req.file||!['video/mp4','video/webm'].includes(req.file.mimetype))throw error(400,'Seleccioná un video válido y aceptá las normas.');
@@ -170,7 +171,7 @@ router.post('/',auth,member,route(async(req,res)=>{
   try{
     if(result.type!=='authenticated'||result.format!=='mp4'||result.width!==540||result.height!==960||!(result.duration>0&&result.duration<=90.1)||result.bytes>20000000)
       throw error(422,'No se pudo normalizar el video a 90 segundos. Probá otro archivo.');
-    if(!paid(await shopOf(req.user.id)))throw unavailable();
+    if(!await paid(await shopOf(req.user.id)))throw unavailable();
     const c=await Clip.create({owner:req.user.id,shop:s._id,title,asset:result.public_id,duration:Math.min(90,Math.ceil(result.duration)),termsAt:new Date()});
     if(active(s) && c.status==='live'){
       try{
@@ -223,13 +224,13 @@ router.get('/:id/media',optional,route(async(req,res)=>{
 }));
 router.patch('/:id/pause',auth,member,route(async(req,res)=>{
   const {c,s}=await lookup(req.params.id);
-  const {status,...result}=await changeVideoPause(Clip,c,s,req.user.id,req.body?.paused,paid(s));
+  const {status,...result}=await changeVideoPause(Clip,c,s,req.user.id,req.body?.paused,await paid(s));
   res.status(status).json(result);
 }));
 router.patch('/:id',auth,member,route(async(req,res)=>{
   const title=await checkTitle(req.body.title);
   const s=await shopOf(req.user.id);
-  if(!paid(s)||!valid(req.params.id))throw unavailable();
+  if(!await paid(s)||!valid(req.params.id))throw unavailable();
   const r=await Clip.updateOne({_id:req.params.id,shop:s._id,owner:req.user.id,status:'live'},{$set:{title}});
   if(!r.matchedCount)throw unavailable();
   res.json({ok:true});

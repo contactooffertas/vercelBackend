@@ -4,6 +4,8 @@ const router = express.Router();
 const upload = require("../middleware/upload");
 const {
   upsertBusiness,
+  getAdminCommerceCapability,
+  getAdminContactBusiness,
   getMyBusiness,
   getBusinessById,
   followBusiness,
@@ -29,6 +31,8 @@ router.get("/geocode", geocodePredictive);
 router.get("/nearby", getNearbyBusinesses);
 router.post("/", verifyToken, upload.single("logo"), upsertBusiness);
 router.get("/my-business", verifyToken, getMyBusiness);
+router.get("/admin-capability", verifyToken, getAdminCommerceCapability);
+router.get("/contact-admin", getAdminContactBusiness);
 
 // Métodos de cobro
 router.get("/payment-settings", verifyToken, getMyPaymentSettings);
