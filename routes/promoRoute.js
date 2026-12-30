@@ -7,14 +7,15 @@ const Product=require('../models/productoModel');
 const Business=require('../models/businessModel');
 const {isAdminCommerceId}=require('../utils/adminCommerce');
 const service=require('../utils/promoCampaign');
+const {editable,hasAccepted,participantCount}=require('../utils/promoRules');
 const themes=['clasico','oceano','grafito','cobre','marfil'];
 const wrap=fn=>async(req,res)=>{try{await connect();await fn(req,res);}catch(e){res.status(e.status|| (e.code===11000?409:500)).json({message:e.status?e.message:e.code===11000?'Ya hay una campaña activa.':'No se pudo completar la operación.'});}};
 async function superAdmin(req){if(!await isAdminCommerceId(req.user.id))throw Object.assign(new Error('Solo administración oficial.'),{status:403});}
-const dto=(c,entries=[])=>c?{id:c._id,type:c.type,status:c.status,test:c.test,min_products_trigger:c.min_products_trigger,count:c.entries.length,live_starts_at:c.live_starts_at,ends_at:c.ends_at,entries,serverNow:Date.now()}:null;
+const dto=(c,entries=[])=>c?{id:c._id,type:c.type,status:c.status,test:c.test,min_products_trigger:c.min_products_trigger,count:c.entries.length,participantCount:participantCount(c),pausedAt:c.pausedAt,createdAt:c.createdAt,updatedAt:c.updatedAt,live_starts_at:c.live_starts_at,ends_at:c.ends_at,entries,serverNow:Date.now()}:null;
 router.get('/public',wrap(async(req,res)=>{
   res.set('Cache-Control','no-store');
   const c=await service.refresh();
-  if(!c||!['COUNTDOWN_24H','LIVE'].includes(c.status))return res.json(null);
+  if(!c||c.pausedAt||!['COUNTDOWN_24H','LIVE'].includes(c.status))return res.json(null);
   let entries=[];
   if(c.status==='LIVE'){
     const products=await Product.find({_id:{$in:c.entries.map(e=>e.product)},promoLive:c.type,blocked:{$ne:true},paused:{$ne:true}}).select('stock name image businessId').lean();
@@ -24,10 +25,31 @@ router.get('/public',wrap(async(req,res)=>{
   }
   res.json(dto(c,entries));
 }));
+const eligibleBusiness=userId=>Business.findOne({owner:userId,blocked:{$ne:true},suspended:{$ne:true}}).select('_id');
+const active=c=>c&&c.status!=='ENDED'?c:null;
+function dispatchSoon(){
+ const promise=require('../utils/promoNotice').dispatch().catch(e=>console.warn('[promo] dispatch',e.message));
+ try{require('@vercel/functions').waitUntil(promise);}catch{ /* cron retries pending batches */ }
+}
 router.get('/merchant',auth,wrap(async(req,res)=>{
- const c=await service.refresh(); const b=await Business.findOne({owner:req.user.id}).select('_id appearanceTheme');
+ res.set('Cache-Control','no-store');
+ const [raw,b,isSuperAdmin]=await Promise.all([service.refresh(),eligibleBusiness(req.user.id),isAdminCommerceId(req.user.id)]);
+ const c=b?active(raw):null;
  const products=b?await Product.find({businessId:b._id}).select('name price discount stock paused blocked promoReservation').lean():[];
- res.json({campaign:dto(c,c?.entries.filter(e=>String(e.owner)===String(req.user.id))||[]),products,hasBusiness:!!b,theme:b?.appearanceTheme||'clasico'});
+ res.json({campaign:dto(c,c?.entries.filter(e=>String(e.owner)===String(req.user.id)&&String(e.business)===String(b._id))||[]),products,hasBusiness:!!b,isSuperAdmin,accepted:!!(c&&hasAccepted(c,req.user.id,b._id))});
+}));
+router.get('/invitation',auth,wrap(async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ const b=await eligibleBusiness(req.user.id);
+ if(!b)return res.json(null);
+ const c=await Campaign.findOne({slot:'real',test:false,pausedAt:{$exists:false},status:{$in:['RECRUITING','COUNTDOWN_24H']},ends_at:{$gt:new Date()}});
+ if(!c||!editable(c.status)||hasAccepted(c,req.user.id,b._id)||(c.live_starts_at&&+c.live_starts_at<=Date.now()))return res.json(null);
+ const name=c.type==='CYBER'?'Cyber Monday':'Black Friday';
+ res.json({id:'promo-'+c._id,title:'Invitación a '+name,body:'Aceptá participar para sumar los productos de tu comercio.',url:'/campanas'});
+}));
+router.post('/merchant/accept',auth,wrap(async(req,res)=>{
+ const c=await service.acceptCampaign(req.user.id,req.body.campaignId);
+ res.json({id:c._id,accepted:true});
 }));
 router.patch('/merchant/:id',auth,wrap(async(req,res)=>{
  const c=await service.changeEntry(req.user.id,req.params.id,req.body.action,req.body.discount);res.json(dto(c));
@@ -40,10 +62,14 @@ router.put('/theme',auth,wrap(async(req,res)=>{
 }));
 router.get('/admin',auth,wrap(async(req,res)=>{
  await superAdmin(req);const real=await service.refresh();const test=await service.refresh('test');
- res.json({real:dto(real,real?.entries),test:dto(test,test?.entries)});
+ const history=await Campaign.find({test:{$ne:true}}).sort({createdAt:-1}).limit(50);
+ res.json({real:dto(active(real)),test:dto(active(test),test?.entries),history:history.map(c=>({...dto(c),controls:c.controls}))});
 }));
 router.post('/admin',auth,wrap(async(req,res)=>{
- await superAdmin(req);const c=await service.start(req.user.id,{...req.body,test:req.body.test===true});res.status(201).json(dto(c));
+ await superAdmin(req);const c=await service.start(req.user.id,{...req.body,test:req.body.test===true});res.status(201).json(dto(c));if(!c.test)dispatchSoon();
+}));
+router.post('/admin/control/:id',auth,wrap(async(req,res)=>{
+ await superAdmin(req);const c=await service.control(req.user.id,req.params.id,req.body.action);res.json(dto(c));if(req.body.action==='resume')dispatchSoon();
 }));
 router.post('/admin/test/:action',auth,wrap(async(req,res)=>{
  await superAdmin(req);const c=await service.testAction(req.user.id,req.params.action);res.json(dto(c,c.entries));
