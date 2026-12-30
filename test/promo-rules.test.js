@@ -24,3 +24,22 @@ test('discount uses current actual price, not claimed original',()=>{
 test('a price increase observed in prior 30 days cannot inflate the promotional reference',()=>{
  assert.equal(offer({price:1000,stock:5,priceHistory:[{amount:500,at:new Date(now-1000)}]},10,now).reference,500);
 });
+
+const {hasAccepted,participantCount,resumeDates}=require('../utils/promoRules');
+test('only an accepted business and its owner can join; legacy entries remain valid',()=>{
+ const c={participants:[{business:'b',owner:'u'}],entries:[{business:'b',owner:'u'},{business:'legacy',owner:'other'}]};
+ assert.equal(hasAccepted(c,'u','b'),true);
+ assert.equal(hasAccepted(c,'different','b'),false);
+ assert.equal(hasAccepted(c,'u','other-business'),false);
+ assert.equal(hasAccepted(c,'other','legacy'),true);
+ assert.equal(participantCount(c),2);
+});
+test('pause freezes countdown and expiry, resume extends dates by time paused',()=>{
+ const campaign={...c,status:'COUNTDOWN_24H',pausedAt:new Date(now),live_starts_at:new Date(now+DAY),countdown_started_at:new Date(now)};
+ assert.equal(nextState(campaign,now+4*DAY,10),'COUNTDOWN_24H');
+ resumeDates(campaign,now+2*DAY);
+ assert.equal(+campaign.live_starts_at,now+3*DAY);
+ assert.equal(+campaign.ends_at,now+5*DAY);
+ assert.equal(campaign.pausedAt,undefined);
+ assert.equal(nextState(campaign,now+3*DAY,10),'LIVE');
+});
