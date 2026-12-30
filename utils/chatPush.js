@@ -17,16 +17,17 @@ function messagingClient() {
   return getMessaging(getApps()[0] || initializeApp({credential:cert(credentials),projectId:credentials.project_id || 'rosariomarket-fdd7d'}));
 }
 const clip=(text,n)=>Array.from(String(text||'')).slice(0,n).join('');
-async function notifyChatUsers(userIds,data) {
-  const ids=[...new Set(userIds.map(String).filter(Boolean))];
-  const query={user:{$in:ids}};
-  const title=clip(data.title||'Rosario Market',90);
-  const body=clip(data.body||'Tenés un mensaje nuevo',280);
-  const badgeCount=Math.max(1,Number(data.badgeCount)||1);
-  const tag=String(data.messageId||data.tag);
-  const type=data.type==='group_message'?'group_message':'chat_message';
-  const base={title,body,url:String(data.url),conversationId:String(data.conversationId),messageId:String(data.messageId),type,tag,badgeCount:String(badgeCount),icon:'',image:''};
-  const web=async()=>{
+async function sendPushNotification(recipientUserId,base) {
+    const ids=[...new Set((Array.isArray(recipientUserId)?recipientUserId:[recipientUserId]).map(String).filter(Boolean))];
+    if (!ids.length) return 0;
+    const query={user:{$in:ids}};
+    const badgeCount=Number(base.badgeCount)||0;
+    const isMessage=base.type!=='reaction';
+    const options={TTL:86400,urgency:'high'};
+    // Preserve the existing shared VAPID pair unless a complete server pair is configured.
+    const publicKey=process.env.VAPID_PUBLIC_KEY||process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+    const privateKey=process.env.VAPID_PRIVATE_KEY;
+    if(publicKey&&privateKey) options.vapidDetails={subject:process.env.VAPID_SUBJECT||'https://www.rosariomarket.com.ar',publicKey,privateKey};
     const dedicated=await chatWebDevices().find(query).toArray();
     const legacy=await PushSub.find(query).lean();
     // Preserve registrations from older website versions, but never send twice
@@ -37,27 +38,41 @@ async function notifyChatUsers(userIds,data) {
     const subs=[...dedicated.map(doc=>({doc,dedicated:true})),...legacy.filter(doc=>!owned.has(doc.subscription?.endpoint)).map(doc=>({doc,dedicated:false}))];
     const payload={...base,badgeCount,icon:'https://www.rosariomarket.com.ar/assets/offerton-192.png',badge:'https://www.rosariomarket.com.ar/assets/offerton-192.png',renotify:false,vibrate:[180,80,180]};
     const results=await Promise.allSettled(subs.map(async ({doc,dedicated})=>{
-      try { await webpush.sendNotification(doc.subscription,JSON.stringify({...payload,webDelivery:issueWebProof(doc.subscription?.endpoint,doc.user,data.messageId)}),{TTL:86400,urgency:"high"});return true; }
+      try {
+        const endpoint=doc.subscription?.endpoint;
+        const packet={...payload,recipient:String(doc.user),...(isMessage?{webDelivery:issueWebProof(endpoint,doc.user,base.messageId)}:{subscriptionEndpoint:endpoint})};
+        await webpush.sendNotification(doc.subscription,JSON.stringify(packet),options);return true;
+      }
       catch(err){if([404,410].includes(err.statusCode)){
-        if(dedicated)await chatWebDevices().deleteOne({_id:doc._id,user:doc.user});
+        if(dedicated)await chatWebDevices().deleteOne({_id:doc._id,user:doc.user,...(doc.updatedAt?{updatedAt:doc.updatedAt}:{})});
         else await PushSub.deleteOne({_id:doc._id,user:doc.user,"subscription.endpoint":doc.subscription.endpoint});
       }return false;}
     }));
     return results.filter(r=>r.status==='fulfilled'&&r.value).length;
-  };
+}
+
+async function notifyChatUsers(userIds,data) {
+  const ids=[...new Set(userIds.map(String).filter(Boolean))];
+  const query={user:{$in:ids}};
+  const title=clip(data.title||'Rosario Market',90);
+  const body=clip(data.body||'Tenés un mensaje nuevo',280);
+  const badgeCount=Math.max(1,Number(data.badgeCount)||1);
+  const type=data.type==='reaction'?'reaction':data.type==='group_message'?'group_message':'chat_message';
+  const tag=String(type==='reaction'?data.tag:data.messageId||data.tag);
+  const base={title,body,url:String(data.url),conversationId:String(data.conversationId),messageId:String(type==='reaction'?'':data.messageId),type,tag,badgeCount:String(badgeCount),icon:'',image:''};
   const android=async()=>{
     const devices=await FcmDevice.find({...query,active:true}).lean();
     if(!devices.length)return 0;
     const messaging=messagingClient();
     const results=await Promise.allSettled(devices.map(async device=>{
-      const packetData={...base,recipient:String(device.user),...issueDeliveryProof(device._id,device.user,data.messageId)};
+      const packetData={...base,recipient:String(device.user),...(type==='reaction'?{}:issueDeliveryProof(device._id,device.user,data.messageId))};
       // One non-collapsible, high-priority data message lets the native service
       // render the actual chat and acknowledge delivery without opening WebView.
       // The full day TTL permits delivery after connectivity is restored.
       // Older non-interactive registrations get exactly one system notification.
       const interactive=device.inlineReply===true;
       const packet={token:device.token,data:packetData,android:{priority:'high',ttl:86400000}};
-      if(!interactive){
+      if(!interactive || type==='reaction'){
         packet.notification={title,body};
         packet.android.notification={channelId:'rm_notifications_v398',icon:'ic_rm_notification',sound:'default',visibility:'private',notificationCount:badgeCount,tag,defaultVibrateTimings:true};
       }
@@ -73,10 +88,11 @@ async function notifyChatUsers(userIds,data) {
     }));
     return results.filter(r=>r.status==='fulfilled'&&r.value).length;
   };
-  const [w,a]=await Promise.allSettled([web(),android()]);
+  const [w,a]=await Promise.allSettled([sendPushNotification(ids,base),android()]);
   if(w.status==='rejected')console.error('[chat web push]',w.reason?.message);
   if(a.status==='rejected')console.error('[chat android push]',a.reason?.message);
   const webDelivered=w.status==='fulfilled'?w.value:0,fcmDelivered=a.status==='fulfilled'?a.value:0;
   return {webDelivered,fcmDelivered,totalDelivered:webDelivered+fcmDelivered};
 }
-module.exports={notifyChatUsers};
+module.exports={notifyChatUsers,sendPushNotification};
+

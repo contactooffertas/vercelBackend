@@ -443,11 +443,25 @@ exports.reactToMessage = async (req, res) => {
     if (!msg) return res.status(404).json({ error: 'Mensaje no encontrado' });
     const conv = await Conversation.findOne({ _id: msg.conversation, participants: me });
     if (!conv) return res.status(403).json({ error: 'Sin acceso' });
+    if (conv.isBlocked || (conv.blockedUsers || []).length) return res.status(403).json({error:'Esta conversación está bloqueada'});
+    if ((msg.expiresAt && new Date(msg.expiresAt)<=new Date()) || (msg.deletedBy||[]).some(id=>String(id)===String(me))) return res.sendStatus(404);
+    const previous=(msg.reactions||[]).find(r=>String(r.user)===String(me));
+    if(previous?.emoji===emoji)return res.json({reactions:msg.reactions});
     msg.reactions = (msg.reactions || []).filter(r => String(r.user) !== String(me));
     msg.reactions.push({ user: me, emoji }); await msg.save();
-    const actor = await require('../models/userModel').findById(me).select('name avatar').lean();
-    const recipients = conv.participants.map(String).filter(id => id !== String(me));
-    await require('../routes/pushRoute').notifyUsers(recipients, { title: conv.kind === 'group' ? conv.name : 'Nueva reacción', body: `${actor?.name || 'Alguien'} reaccionó ${emoji}`, url: `/chatpage?conversationId=${conv._id}`, conversationId: String(conv._id), tag: `reaction-${msg._id}`, type: 'reaction', icon: actor?.avatar }).catch(()=>null);
+    // Notify the author of the message, not every member of the group.
+    const recipient=String(msg.sender?._id||msg.sender||'');
+    if(recipient && recipient!==String(me) && conv.participants.some(id=>String(id)===recipient) && !(msg.deletedBy||[]).some(id=>String(id)===recipient)) {
+      try {
+        const actor=await require('../models/userModel').findById(me).select('name avatar').lean();
+        await require('../utils/chatPush').notifyChatUsers([recipient], {
+          title: conv.kind==='group' ? conv.name||'Nueva reacción' : 'Nueva reacción',
+          body: `${actor?.name||'Alguien'} reaccionó ${emoji}`,
+          url:`/chatpage?conversationId=${conv._id}`,
+          conversationId:String(conv._id),tag:`reaction-${msg._id}-${me}`,type:'reaction',
+        });
+      } catch(err) { console.warn('[chat reaction push]',err.code||err.name); }
+    }
     res.json({ reactions: msg.reactions });
   } catch (err) { res.status(500).json({ error: 'No se pudo guardar la reacción' }); }
 };
@@ -721,3 +735,4 @@ exports.setTemporaryMode = async (req, res) => {
     res.status(500).json({ error: 'Error al configurar mensajes temporales' });
   }
 };
+
