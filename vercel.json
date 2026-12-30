@@ -12,10 +12,11 @@
       "destination": "/index.js"
     }
   ],
-  "crons": [
-    {
+  "schedules": {
+    "promo-campaigns": {
       "path": "/api/promo/tick",
-      "schedule": "* * * * *"
+      "schedule": "*/10 * * * *",
+      "requestMethod": "GET"
     }
-  ]
+  }
 }
