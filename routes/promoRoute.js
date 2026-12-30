@@ -9,7 +9,7 @@ const {isAdminCommerceId}=require('../utils/adminCommerce');
 const service=require('../utils/promoCampaign');
 const {editable,hasAccepted,participantCount}=require('../utils/promoRules');
 const themes=['clasico','oceano','grafito','cobre','marfil'];
-const wrap=fn=>async(req,res)=>{try{await connect();await fn(req,res);}catch(e){res.status(e.status|| (e.code===11000?409:500)).json({message:e.status?e.message:e.code===11000?'Ya hay una campaña activa.':'No se pudo completar la operación.'});}};
+const wrap=fn=>async(req,res)=>{try{await connect();await fn(req,res);}catch(e){console.warn("[promo]",req.method,req.path,e.status||e.code||500,e.status?e.message:"");res.status(e.status|| (e.code===11000?409:500)).json({message:e.status?e.message:e.code===11000?'Ya hay una campaña activa.':'No se pudo completar la operación.'});}};
 async function superAdmin(req){if(!await isAdminCommerceId(req.user.id))throw Object.assign(new Error('Solo administración oficial.'),{status:403});}
 const dto=(c,entries=[])=>c?{id:c._id,type:c.type,status:c.status,test:c.test,min_products_trigger:c.min_products_trigger,count:c.entries.length,participantCount:participantCount(c),pausedAt:c.pausedAt,createdAt:c.createdAt,updatedAt:c.updatedAt,live_starts_at:c.live_starts_at,ends_at:c.ends_at,entries,serverNow:Date.now()}:null;
 router.get('/public',wrap(async(req,res)=>{
@@ -63,10 +63,12 @@ router.put('/theme',auth,wrap(async(req,res)=>{
 router.get('/admin',auth,wrap(async(req,res)=>{
  await superAdmin(req);const real=await service.refresh();const test=await service.refresh('test');
  const history=await Campaign.find({test:{$ne:true}}).sort({createdAt:-1}).limit(50);
- res.json({real:dto(active(real)),test:dto(active(test),test?.entries),history:history.map(c=>({...dto(c),controls:c.controls}))});
+ const noticeStats=await require("../utils/promoNotice").recruitmentStats(active(real));
+ res.set("Cache-Control","no-store");
+ res.json({real:dto(active(real)),test:dto(active(test),test?.entries),noticeStats,history:history.map(c=>({...dto(c),controls:c.controls}))});
 }));
 router.post('/admin',auth,wrap(async(req,res)=>{
- await superAdmin(req);const c=await service.start(req.user.id,{...req.body,test:req.body.test===true});res.status(201).json(dto(c));if(!c.test)dispatchSoon();
+ await superAdmin(req);const c=await service.start(req.user.id,{...req.body,test:req.body.test===true});if(!c.test)dispatchSoon();res.status(201).json(dto(c));
 }));
 router.post('/admin/control/:id',auth,wrap(async(req,res)=>{
  await superAdmin(req);const c=await service.control(req.user.id,req.params.id,req.body.action);res.json(dto(c));if(req.body.action==='resume')dispatchSoon();
