@@ -2,7 +2,7 @@ const mongoose=require('mongoose');
 const Campaign=require('../models/promoCampaignModel');
 const Product=require('../models/productoModel');
 const Business=require('../models/businessModel');
-const {DAY,editable,error,offer,nextState,hasAccepted,resumeDates}=require('./promoRules');
+const {DAY,editable,error,offer,nextState,hasAccepted,resumeDates,validateStart}=require('./promoRules');
 async function transaction(fn) {
   return mongoose.connection.transaction(fn);
 }
@@ -100,9 +100,7 @@ async function refresh(slot='real'){
   });
 }
 async function start(userId,{type,ends_at,min_products_trigger=10,test=false}){
-  const end=+new Date(ends_at);
-  if(!['CYBER','BLACK'].includes(type)||!Number.isInteger(min_products_trigger)||min_products_trigger<1||min_products_trigger>100||!(end>Date.now()+DAY))
-    throw error(400,'Elegí el evento y una finalización posterior a las próximas 24 horas.');
+  const end=validateStart({type,ends_at,min_products_trigger});
   if(!test&&!process.env.CRON_SECRET)throw error(503,'Configurá el servicio de ejecución automática antes de activar una campaña real.');
   await Campaign.init();
   await refresh(test?'test':'real');
