@@ -41,6 +41,22 @@ const browserRegistration=require('../utils/chatBrowserRegistration');
 router.post('/browser-push',auth,browserRegistration.register);
 router.delete('/browser-push',auth,browserRegistration.unregister);
 router.post('/presence', auth, updatePresence);
+// Only the logged-in account's device state; no tokens, credentials or message contents.
+router.get('/native-push-status',auth,async(req,res)=>{
+  try {
+    const devices=await require('../models/fcmDeviceModel').find({user:req.user.id,active:true,platform:'android'})
+      .select('lastSeenAt pushReceipt inlineReply recoveryExpiresAt lastChatPushAt lastChatPushMode lastChatPushState lastChatPushCode').sort({lastSeenAt:-1}).limit(10).lean();
+    res.set('Cache-Control','no-store');
+    res.json({devices:devices.map(d=>({registeredAt:d.lastSeenAt,nativeDelivery:d.inlineReply===true||(d.pushReceipt===true&&!!d.recoveryExpiresAt),lastPushAt:d.lastChatPushAt,mode:d.lastChatPushMode,state:d.lastChatPushState,code:d.lastChatPushCode}))});
+  } catch(_) {res.sendStatus(500);}
+});
+router.post('/native-push-test',auth,async(req,res)=>{
+  try {
+    const result=await require('../utils/chatPush').testNativePush(req.user.id,req.body?.mode||'native');
+    if(result.invalid)return res.sendStatus(400);
+    res.set('Cache-Control','no-store');res.json(result);
+  } catch(_) {res.sendStatus(500);}
+});
 // The proof is signed per device/message and grants no account access.
 router.post('/push-delivery', confirmPushDelivery);
 router.post('/web-delivery', confirmWebDelivery);
