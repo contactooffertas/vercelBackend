@@ -290,3 +290,25 @@ test('read acknowledgement only marks exactly rendered messages, not concurrentl
   const invalid=response();await c.markAsRead({user:{id:me},params:{id:'conv'},body:{messageIds:[{}]},app:{get:()=>null}},invalid);
   assert.equal(invalid.statusCode,400);
 });
+
+
+test('Vercel confirms saved chat message while push remains pending',async()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../authController/chatController.js'),'utf8');
+  const exports={};
+  let finishPush, background;
+  const push=new Promise(resolve=>{finishPush=resolve});
+  const msg={_id:'saved',text:'hola',createdAt:new Date(),sender:{name:'Ana'}};
+  const stubs={...simple,
+    '../models/chatModel':{Conversation:{findOne:async()=>({participants:['me','other']}),findByIdAndUpdate:async()=>{},distinct:async()=>['conv']},Message:{create:async()=>msg,findById:()=>({populate:async()=>msg}),countDocuments:async()=>1}},
+    '../utils/chatPush':{notifyChatUsers:()=>push},
+    '@vercel/functions':{waitUntil:promise=>{background=promise}}
+  };
+  vm.runInNewContext(source,{exports,Date,console,process:{env:{VERCEL:'1'}},require:id=>id in stubs?stubs[id]:require(id)});
+  const res=response();
+  const sending=exports.sendMessage({user:{id:'me'},body:{conversationId:'conv',text:'hola'},app:{get:()=>null}},res);
+  await Promise.race([sending,new Promise((_,reject)=>setTimeout(()=>reject(Error('response waited for push')),500))]);
+  assert.equal(res.statusCode,201);
+  assert.equal(res.body._id,'saved');
+  assert.ok(background);
+  finishPush({totalDelivered:1});await background;
+});

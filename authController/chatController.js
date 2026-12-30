@@ -402,7 +402,7 @@ exports.sendMessage = async (req, res) => {
     const notifyUsers = require('../utils/chatPush').notifyChatUsers;
     // Each recipient gets their real total of unread chat messages. Android
     // uses this value for the launcher badge (1, 2, 3...) just like a messenger.
-    const notifications = await Promise.allSettled(recipients.map(async recipientId => {
+    const dispatchNotifications = Promise.allSettled(recipients.map(async recipientId => {
       const badgeCount = await Conversation.distinct('_id',{participants:recipientId,deletedBy:{$ne:recipientId}})
         .then(ids=>Message.countDocuments({
         conversation: {$in:ids},
@@ -422,11 +422,22 @@ exports.sendMessage = async (req, res) => {
         messageId: String(populated._id),
         badgeCount: Math.max(1, badgeCount),
       });
-    }));
+    })).then(notifications => {
+      if (notifications.some(r=>r.status==='rejected' || !r.value?.totalDelivered))
+        console.warn('[chat] Push no confirmado para uno o más destinatarios', String(msg._id));
+    });
 
-    if (notifications.some(r=>r.status==='rejected' || !r.value?.totalDelivered))
-      console.warn('[chat] Push no confirmado para uno o más destinatarios', String(msg._id));
-
+    // Keep the push job alive after responding on Vercel. A slow push provider
+    // must not delay or turn a successfully saved chat message into an error.
+    // On other runtimes (or without the request context), await as before.
+    let scheduled = false;
+    if (typeof process !== 'undefined' && process.env.VERCEL === '1') {
+      try {
+        require('@vercel/functions').waitUntil(dispatchNotifications);
+        scheduled = true;
+      } catch (err) { console.warn('[chat] waitUntil unavailable; awaiting push', err.message); }
+    }
+    if (!scheduled) await dispatchNotifications;
     res.status(201).json(populated);
   } catch (err) {
     if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
