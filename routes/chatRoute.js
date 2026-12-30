@@ -48,6 +48,16 @@ router.post('/start',                           auth, startConversation);
 router.post('/groups',                          auth, createGroup);
 router.get('/pending-delivery', auth, getPendingDelivery);
 router.get('/native-pending-delivery', require('../utils/nativeDeviceAccess').authenticate, getPendingDelivery);
+// A device can opt into system-rendered FCM notifications even when its web JWT has expired.
+// The existing scoped device grant is required; no account-wide settings are changed.
+router.post('/native-notification-mode', require('../utils/nativeDeviceAccess').authenticate, async (req,res) => {
+  try {
+    const nativeAccess = require('../utils/nativeDeviceAccess');
+    const filter = {_id:req.nativeDevice._id,...nativeAccess.deviceFilter(req.get('X-RM-Device-Key'),req.user.id)};
+    const result = await require('../models/fcmDeviceModel').updateOne(filter,{$set:{inlineReply:false}});
+    return res.sendStatus(result.matchedCount ? 204 : 401);
+  } catch (_) { return res.sendStatus(500); }
+});
 router.get('/conversations',                    auth, getConversations);
 router.get('/conversations/:id/messages',       auth, getMessages);
 router.post('/conversations/:id/read',          auth, markAsRead);
