@@ -51,3 +51,29 @@ test('campaign creation returns precise errors for invalid dates and thresholds'
  assert.throws(()=>validateStart({type:'CYBER',ends_at:new Date(now+3*DAY),min_products_trigger:0},now),/1 a 100/);
  assert.throws(()=>validateStart({type:'OTHER',ends_at:new Date(now+3*DAY)},now),/Cyber Monday/);
 });
+
+test('public notices are private-test safe, accurate, and stage-specific',()=>{
+ const {publicStage,noticeAllowed}=require('../utils/promoRules');
+ const recruiting={...c,test:false};
+ assert.equal(publicStage(recruiting),'PUBLIC_UPCOMING');
+ assert.equal(noticeAllowed(recruiting,'PUBLIC_UPCOMING',now),true);
+ assert.equal(noticeAllowed(recruiting,'PUBLIC_LIVE',now),false);
+ const countdown={...recruiting,status:'COUNTDOWN_24H',live_starts_at:new Date(now+DAY)};
+ assert.equal(publicStage(countdown),'PUBLIC_UPCOMING');
+ assert.equal(noticeAllowed(countdown,'PUBLIC_UPCOMING',now+DAY),false);
+ const live={...countdown,status:'LIVE'};
+ assert.equal(publicStage(live),'PUBLIC_LIVE');
+ assert.equal(noticeAllowed(live,'PUBLIC_LIVE',now+DAY),true);
+ assert.equal(noticeAllowed(live,'PUBLIC_UPCOMING',now+DAY),false);
+ for(const campaign of [{...live,test:true},{...live,pausedAt:new Date(now)},{...live,status:'ENDED'}]){
+   assert.equal(publicStage(campaign),null);
+   assert.equal(noticeAllowed(campaign,'PUBLIC_LIVE',now+DAY),false);
+ }
+ assert.equal(noticeAllowed(live,'PUBLIC_LIVE',now+3*DAY),false);
+});
+test('merchant chooses voluntary real discount and cannot use less than 10%',()=>{
+ const product={price:1000,stock:2};
+ for(const d of [undefined,0,9,9.99,91]) assert.throws(()=>offer(product,d,now),/10%/);
+ assert.equal(offer(product,10,now).promoPrice,900);
+ assert.equal(offer(product,25,now).promoPrice,750);
+});
