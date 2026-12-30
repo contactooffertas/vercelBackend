@@ -17,11 +17,15 @@ function offer(p,discount,now=Date.now()) {
     throw error(400,'Ingresá un descuento entero entre 10% y 90% sobre el precio vigente.');
   return {reference,discount,promoPrice:Math.floor(reference*100*(100-discount)/100+1e-8)/100};
 }
+const hasAccepted=(c,owner,business)=>[...(c.participants||[]),...(c.entries||[])].some(e=>String(e.owner)===String(owner)&&String(e.business)===String(business));
+function participantCount(c){return new Set([...(c.participants||[]),...(c.entries||[])].map(e=>String(e.business))).size;}
+function resumeDates(c,now){const shift=Math.max(0,now-+new Date(c.pausedAt));for(const k of ["ends_at","live_starts_at","countdown_started_at"])if(c[k])c[k]=new Date(+new Date(c[k])+shift);c.pausedAt=undefined;}
 function nextState(c,now,count) {
+  if(c.pausedAt)return c.status;
   const end=+new Date(c.ends_at);
   if(ACTIVE.includes(c.status)&&now>=end) return 'ENDED';
   if(c.status==='RECRUITING'&&count>=c.min_products_trigger&&now+DAY<end) return 'COUNTDOWN_24H';
   if(c.status==='COUNTDOWN_24H'&&now>=+new Date(c.live_starts_at)) return 'LIVE';
   return c.status;
 }
-module.exports={DAY,ACTIVE,editable,error,referencePrice,offer,nextState};
+module.exports={DAY,ACTIVE,editable,error,referencePrice,offer,nextState,hasAccepted,participantCount,resumeDates};

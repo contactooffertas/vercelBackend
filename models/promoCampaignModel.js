@@ -18,6 +18,9 @@ const campaign=new Schema({
   min_products_trigger:{type:Number,default:10,min:1,max:100},
   countdown_started_at:Date,live_starts_at:Date,ends_at:{type:Date,required:true},
   entries:[entry],
+  participants:[{_id:false,business:Schema.Types.ObjectId,owner:Schema.Types.ObjectId,acceptedAt:Date}],
+  pausedAt:Date,
+  controls:[{_id:false,action:String,at:Date,by:Schema.Types.ObjectId}],
   notices:[{stage:String,cursor:Schema.Types.ObjectId,done:Boolean,leaseUntil:Date,leaseId:String}]
 },{timestamps:true,collection:'promo_campaigns'});
 campaign.index({slot:1},{unique:true,partialFilterExpression:{slot:{$exists:true}}});
