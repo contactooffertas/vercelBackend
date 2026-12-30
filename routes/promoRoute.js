@@ -25,6 +25,17 @@ router.get('/public',wrap(async(req,res)=>{
   }
   res.json(dto(c,entries));
 }));
+// Lightweight announcement for the global UI, including recruitment. Never expose
+// test campaigns, paused campaigns, or product details on this endpoint.
+router.get('/public/announcement',wrap(async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  const now=Date.now();
+  let c=await Campaign.findOne({slot:'real',test:false,status:{$in:['RECRUITING','COUNTDOWN_24H','LIVE']},pausedAt:{$exists:false},ends_at:{$gt:new Date(now)}})
+    .select('type status test pausedAt live_starts_at ends_at').lean();
+  if(c?.status==='COUNTDOWN_24H'&&c.live_starts_at&&+c.live_starts_at<=now)c=await service.refresh();
+  if(!c||c.test||c.pausedAt||!['RECRUITING','COUNTDOWN_24H','LIVE'].includes(c.status)||+c.ends_at<=Date.now())return res.json(null);
+  return res.json({id:String(c._id),type:c.type,status:c.status,test:false,live_starts_at:c.live_starts_at,ends_at:c.ends_at,serverNow:Date.now()});
+}));
 const eligibleBusiness=userId=>Business.findOne({owner:userId,blocked:{$ne:true},suspended:{$ne:true}}).select('_id');
 const active=c=>c&&c.status!=='ENDED'?c:null;
 function dispatchSoon(){
