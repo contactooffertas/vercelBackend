@@ -15,7 +15,20 @@ function Product() {
 router.post("/", auth, async (req, res) => {
   try {
     const Prod = Product();
-    const { items, businessId, businessName, businessPhone, total } = req.body;
+    const { items: requested, businessId, businessName, businessPhone } = req.body;
+    if(!Array.isArray(requested)||!requested.length||requested.some(i=>!Number.isSafeInteger(i.quantity)||i.quantity<1))
+      return res.status(400).json({message:"Pedido inválido."});
+    const items=[];
+    let total=0;
+    for(const i of requested){
+      const p=await Prod.findById(i.product).lean();
+      if(!p||p.blocked||p.paused||String(p.businessId)!==String(businessId))return res.status(409).json({message:"Producto no disponible."});
+      const flash=p.flashOffer?.active && +new Date(p.flashOffer.endAt)>Date.now();
+      const price=Math.round((flash?(p.originalPrice||p.price)*(1-p.flashOffer.discount/100):p.price*(1-(p.discount||0)/100))*100)/100;
+      if(!Number.isFinite(price)||price<0)return res.status(409).json({message:"Precio inválido."});
+      items.push({...i,name:p.name,price});
+      total+=price*i.quantity;
+    }
 
     // ── PASO 1: Verificar y descontar stock de forma atómica ──────────────
     const reserved = [];
@@ -722,3 +735,4 @@ router.post("/:id/rate-buyer", auth, async (req, res) => {
 });
 
 module.exports = router;
+
