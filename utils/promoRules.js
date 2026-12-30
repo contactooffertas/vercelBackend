@@ -1,5 +1,6 @@
 'use strict';
 const DAY=86400000;
+const TERMS_VERSION='2026-12-30';
 const ACTIVE=['RECRUITING','COUNTDOWN_24H','LIVE'];
 const editable=status=>['RECRUITING','COUNTDOWN_24H'].includes(status);
 const error=(status,message)=>Object.assign(new Error(message),{status});
@@ -35,4 +36,15 @@ function nextState(c,now,count) {
   if(c.status==='COUNTDOWN_24H'&&now>=+new Date(c.live_starts_at)) return 'LIVE';
   return c.status;
 }
-module.exports={DAY,ACTIVE,editable,error,referencePrice,offer,nextState,hasAccepted,participantCount,resumeDates,validateStart};
+function publicStage(c){
+  if(!c||c.test||c.pausedAt||c.status==='ENDED')return null;
+  if(editable(c.status))return 'PUBLIC_UPCOMING';
+  return c.status==='LIVE'?'PUBLIC_LIVE':null;
+}
+function noticeAllowed(c,stage,now=Date.now()){
+  if(!c||c.test||c.pausedAt||+new Date(c.ends_at)<=now)return false;
+  if(stage==='RECRUITING'||stage==='PUBLIC_UPCOMING')return editable(c.status)&&(!c.live_starts_at||+new Date(c.live_starts_at)>now);
+  if(stage==='COUNTDOWN_24H')return c.status==='COUNTDOWN_24H'&&+new Date(c.live_starts_at)>now;
+  return stage==='PUBLIC_LIVE'&&c.status==='LIVE';
+}
+module.exports={TERMS_VERSION,publicStage,noticeAllowed,DAY,ACTIVE,editable,error,referencePrice,offer,nextState,hasAccepted,participantCount,resumeDates,validateStart};

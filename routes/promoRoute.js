@@ -7,7 +7,7 @@ const Product=require('../models/productoModel');
 const Business=require('../models/businessModel');
 const {isAdminCommerceId}=require('../utils/adminCommerce');
 const service=require('../utils/promoCampaign');
-const {editable,hasAccepted,participantCount}=require('../utils/promoRules');
+const {editable,hasAccepted,participantCount,publicStage,noticeAllowed}=require('../utils/promoRules');
 const themes=['clasico','oceano','grafito','cobre','marfil'];
 const wrap=fn=>async(req,res)=>{try{await connect();await fn(req,res);}catch(e){console.warn("[promo]",req.method,req.path,e.status||e.code||500,e.status?e.message:"");res.status(e.status|| (e.code===11000?409:500)).json({message:e.status?e.message:e.code===11000?'Ya hay una campaña activa.':'No se pudo completar la operación.'});}};
 async function superAdmin(req){if(!await isAdminCommerceId(req.user.id))throw Object.assign(new Error('Solo administración oficial.'),{status:403});}
@@ -47,8 +47,21 @@ router.get('/invitation',auth,wrap(async(req,res)=>{
  const name=c.type==='CYBER'?'Cyber Monday':'Black Friday';
  res.json({id:'promo-'+c._id,title:'Invitación a '+name,body:'Aceptá participar para sumar los productos de tu comercio.',url:'/campanas'});
 }));
+// One public update per stage, with a tailored invitation instead for unregistered merchants.
+router.get('/updates',auth,wrap(async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ const c=await Campaign.findOne({slot:'real',test:false,pausedAt:{$exists:false},ends_at:{$gt:new Date()}}).lean();
+ const stage=publicStage(c);
+ if(!stage||!noticeAllowed(c,stage))return res.json(null);
+ const name=c.type==='CYBER'?'Cyber Monday':'Black Friday';
+ if(stage==='PUBLIC_UPCOMING'){
+  const b=await eligibleBusiness(req.user.id);
+  if(b&&!hasAccepted(c,req.user.id,b._id))return res.json({id:'promo-'+c._id,title:'Invitación a '+name,body:'Participá voluntariamente con los productos y descuentos que elijas.',url:'/campanas',invitation:true});
+ }
+ return res.json({id:'promo-'+c._id+(stage==='PUBLIC_LIVE'?'-PUBLIC_LIVE':''),title:stage==='PUBLIC_LIVE'?'¡Comenzó '+name+'!':'¡Se viene '+name+'!',body:stage==='PUBLIC_LIVE'?'Descubrí las ofertas de los comercios participantes.':'Los comercios están preparando sus ofertas. Te avisaremos cuando empiece.',url:stage==='PUBLIC_LIVE'?'/':'/campanas',invitation:false});
+}));
 router.post('/merchant/accept',auth,wrap(async(req,res)=>{
- const c=await service.acceptCampaign(req.user.id,req.body.campaignId);
+ const c=await service.acceptCampaign(req.user.id,req.body.campaignId,req.body.termsVersion);
  res.json({id:c._id,accepted:true});
 }));
 router.patch('/merchant/:id',auth,wrap(async(req,res)=>{
