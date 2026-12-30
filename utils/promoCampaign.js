@@ -2,7 +2,7 @@ const mongoose=require('mongoose');
 const Campaign=require('../models/promoCampaignModel');
 const Product=require('../models/productoModel');
 const Business=require('../models/businessModel');
-const {DAY,editable,error,offer,nextState}=require('./promoRules');
+const {DAY,editable,error,offer,nextState,hasAccepted,resumeDates}=require('./promoRules');
 async function transaction(fn) {
   return mongoose.connection.transaction(fn);
 }
@@ -16,7 +16,16 @@ async function advance(c,s,now=Date.now()) {
     c.live_starts_at=new Date(now+DAY);
     c.notices.push({stage:state,done:false});
   }
-  if(state==='LIVE'&&!c.test){
+  if(state==='LIVE'&&!c.test)await applyLive(c,s);
+  if(state==='ENDED'){
+    if(!c.test)await restorePrices(c,s,true,c.status==='LIVE');
+    c.slot=undefined;
+  }
+  c.status=state;
+  await c.save({session:s});
+  return c;
+}
+async function applyLive(c,s){
     const valid=[];
     for(const entry of c.entries){
       const p=await Product.findOne({_id:entry.product,promoReservation:c._id}).session(s);
@@ -33,17 +42,56 @@ async function advance(c,s,now=Date.now()) {
     }
     c.entries=valid;
   }
-  if(state==='ENDED'){
-    if(!c.test) for(const entry of c.entries){
-      const update={$unset:{promoReservation:1,promoLive:1},$inc:{__v:1}};
-      if(c.status==='LIVE') update.$set=entry.original.toObject?entry.original.toObject():entry.original;
-      await Product.updateOne({_id:entry.product,promoReservation:c._id},update,{session:s});
+async function restorePrices(c,s,unlock,restore){
+  for(const entry of c.entries){
+    const update={$unset:{promoLive:1},$inc:{__v:1}};
+    if(unlock)update.$unset.promoReservation=1;
+    if(restore){
+      const original=entry.original.toObject?entry.original.toObject():entry.original;
+      update.$set={};
+      for(const k of ['price','originalPrice','discount']){
+        if(original[k]===undefined)update.$unset[k]=1;
+        else update.$set[k]=original[k];
+      }
     }
-    c.slot=undefined;
+    await Product.updateOne({_id:entry.product,promoReservation:c._id},update,{session:s});
   }
-  c.status=state;
-  await c.save({session:s});
-  return c;
+}
+async function control(userId,id,action){
+  await refresh();
+  return transaction(async s=>{
+    const c=await Campaign.findOne({_id:id,slot:'real',test:false}).session(s);
+    if(!c)throw error(404,'No hay campaña real activa.');
+    const now=Date.now();
+    if(action==='pause'){
+      if(c.pausedAt)return c;
+      if(c.status==='LIVE')await restorePrices(c,s,false,true);
+      c.pausedAt=new Date(now);
+    }else if(action==='resume'){
+      if(!c.pausedAt)return c;
+      resumeDates(c,now);
+      if(c.status==='LIVE')await applyLive(c,s);
+    }else if(action==='end'){
+      c.pausedAt=undefined;c.ends_at=new Date(now);
+    }else throw error(400,'Acción inválida.');
+    c.controls.push({action,at:new Date(now),by:userId});
+    await c.save({session:s});
+    return advance(c,s,now);
+  });
+}
+async function acceptCampaign(userId,id){
+  await refresh();
+  return transaction(async s=>{
+    const c=await Campaign.findOne({_id:id,slot:'real',test:false}).session(s);
+    if(!c||c.pausedAt||!editable(c.status))throw error(409,'La convocatoria no está abierta.');
+    const b=await Business.findOne({owner:userId,blocked:{$ne:true},suspended:{$ne:true}}).session(s);
+    if(!b)throw error(403,'Solo pueden participar comercios habilitados.');
+    if(!hasAccepted(c,userId,b._id)){
+      c.participants.push({business:b._id,owner:userId,acceptedAt:new Date()});
+      await c.save({session:s});
+    }
+    return c;
+  });
 }
 async function refresh(slot='real'){
   return transaction(async s=>{
@@ -66,10 +114,13 @@ async function changeEntry(userId,id,action,discount,slot='real'){
   return transaction(async s=>{
     const c=await Campaign.findOne({slot}).session(s);
     if(!c) throw error(404,'No hay campaña activa.');
+    if(c.pausedAt)throw error(423,'La campaña está pausada.');
     if(c.test&&String(c.createdBy)!==String(userId)) throw error(403,'Prueba privada.');
     const p=await Product.findById(id).session(s);
     const b=p&&await Business.findOne({_id:p.businessId,owner:userId,blocked:{$ne:true},suspended:{$ne:true}}).session(s);
     if(!p||!b) throw error(404,'Producto propio no encontrado.');
+    if(!c.test&&!hasAccepted(c,userId,b._id))throw error(403,'Aceptá la invitación antes de adherir productos.');
+    if(!c.test&&!c.participants.some(e=>String(e.business)===String(b._id)&&String(e.owner)===String(userId)))c.participants.push({business:b._id,owner:userId,acceptedAt:new Date()});
     const i=c.entries.findIndex(e=>String(e.product)===String(id));
     if(c.status==='LIVE'){
       if(action!=='stock'||i<0) throw error(423,'Evento activo: solo podés marcar sin stock.');
@@ -131,4 +182,4 @@ async function testAction(userId,action){
     throw error(400,'Acción inválida.');
   });
 }
-module.exports={refresh,start,changeEntry,testAction};
+module.exports={refresh,start,changeEntry,testAction,control,acceptCampaign};
