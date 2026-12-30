@@ -2,7 +2,7 @@ const mongoose=require('mongoose');
 const Campaign=require('../models/promoCampaignModel');
 const Product=require('../models/productoModel');
 const Business=require('../models/businessModel');
-const {DAY,editable,error,offer,nextState,hasAccepted,resumeDates,validateStart}=require('./promoRules');
+const {DAY,editable,error,offer,nextState,hasAccepted,resumeDates,validateStart,TERMS_VERSION,publicStage}=require('./promoRules');
 async function transaction(fn) {
   return mongoose.connection.transaction(fn);
 }
@@ -10,7 +10,11 @@ async function transaction(fn) {
 async function advance(c,s,now=Date.now()) {
   if(!c) return c;
   const state=nextState(c,now,c.entries.length);
-  if(state===c.status) return c;
+  // Backfill only the currently relevant public stage for a previously created campaign.
+  const stage=publicStage({...c.toObject(),status:state});
+  const missing=stage&&!c.notices.some(n=>n.stage===stage);
+  if(missing)c.notices.push({stage,done:false});
+  if(state===c.status){if(missing)await c.save({session:s});return c;}
   if(state==='COUNTDOWN_24H'){
     c.countdown_started_at=new Date(now);
     c.live_starts_at=new Date(now+DAY);
@@ -79,7 +83,7 @@ async function control(userId,id,action){
     return advance(c,s,now);
   });
 }
-async function acceptCampaign(userId,id){
+async function acceptCampaign(userId,id,termsVersion){
   await refresh();
   return transaction(async s=>{
     const c=await Campaign.findOne({_id:id,slot:'real',test:false}).session(s);
@@ -87,24 +91,35 @@ async function acceptCampaign(userId,id){
     const b=await Business.findOne({owner:userId,blocked:{$ne:true},suspended:{$ne:true}}).session(s);
     if(!b)throw error(403,'Solo pueden participar comercios habilitados.');
     if(!hasAccepted(c,userId,b._id)){
-      c.participants.push({business:b._id,owner:userId,acceptedAt:new Date()});
+      if(termsVersion!==TERMS_VERSION)throw error(400,'Leé y aceptá las condiciones de participación vigentes.');
+      c.participants.push({business:b._id,owner:userId,acceptedAt:new Date(),termsVersion});
       await c.save({session:s});
     }
     return c;
   });
 }
 async function refresh(slot='real'){
-  return transaction(async s=>{
+  let queued=false;
+  const result=await transaction(async s=>{
     const c=await Campaign.findOne({slot}).session(s);
-    return advance(c,s);
+    const before=c?.notices.length||0;
+    const updated=await advance(c,s);
+    queued=slot==='real'&&!!updated&&updated.notices.length>before;
+    return updated;
   });
+  // When a request detects a due transition, start sending now, not only on the next cron.
+  if(queued){
+    const pending=require('./promoNotice').dispatch().catch(e=>console.warn('[promo] dispatch',e.message));
+    try{require('@vercel/functions').waitUntil(pending);}catch{}
+  }
+  return result;
 }
 async function start(userId,{type,ends_at,min_products_trigger=10,test=false}){
   const end=validateStart({type,ends_at,min_products_trigger});
   if(!test&&!process.env.CRON_SECRET)throw error(503,'Configurá el servicio de ejecución automática antes de activar una campaña real.');
   await Campaign.init();
   await refresh(test?'test':'real');
-  return Campaign.create({type,status:'RECRUITING',slot:test?'test':'real',test,createdBy:userId,min_products_trigger,ends_at:new Date(end),notices:[{stage:'RECRUITING',done:false}]});
+  return Campaign.create({type,status:'RECRUITING',slot:test?'test':'real',test,createdBy:userId,min_products_trigger,ends_at:new Date(end),notices:test?[]:[{stage:'RECRUITING',done:false},{stage:'PUBLIC_UPCOMING',done:false}]});
 }
 async function changeEntry(userId,id,action,discount,slot='real'){
   // Refresh outside transaction so a failed mutation never rolls back a due transition.
