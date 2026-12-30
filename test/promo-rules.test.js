@@ -1,0 +1,26 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {DAY,offer,nextState,editable}=require('../utils/promoRules');
+const now=1000000000;
+const c={status:'RECRUITING',min_products_trigger:10,ends_at:new Date(now+3*DAY)};
+test('countdown starts once at ten and only if end allows 24h',()=>{
+ assert.equal(nextState(c,now,9),'RECRUITING');
+ assert.equal(nextState(c,now,10),'COUNTDOWN_24H');
+ assert.equal(nextState({...c,ends_at:new Date(now+DAY)},now,10),'RECRUITING');
+});
+test('live and expiry use server time',()=>{
+ const count={...c,status:'COUNTDOWN_24H',live_starts_at:new Date(now+DAY)};
+ assert.equal(nextState(count,now+DAY-1,9),'COUNTDOWN_24H');
+ assert.equal(nextState(count,now+DAY,9),'LIVE');
+ assert.equal(nextState({...count,status:'LIVE'},now+3*DAY,9),'ENDED');
+ assert.equal(editable('LIVE'),false);
+});
+test('discount uses current actual price, not claimed original',()=>{
+ assert.deepEqual(offer({price:1000,discount:20,originalPrice:9000,stock:5},10,now),{reference:800,discount:10,promoPrice:720});
+ assert.throws(()=>offer({price:100,stock:1},9),/10%/);
+ for(const p of [{paused:true},{blocked:true},{stock:0},{flashOffer:{active:true,endAt:new Date(now+DAY)}}])assert.throws(()=>offer({price:100,stock:1,...p},10,now));
+});
+
+test('a price increase observed in prior 30 days cannot inflate the promotional reference',()=>{
+ assert.equal(offer({price:1000,stock:5,priceHistory:[{amount:500,at:new Date(now-1000)}]},10,now).reference,500);
+});
