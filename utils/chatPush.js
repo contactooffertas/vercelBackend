@@ -86,10 +86,12 @@ async function notifyChatUsers(userIds,data) {
       }
       try{
         await messaging.send(packet);
+        await recordChatDispatch(device,packet.notification?'system':'native','accepted');
         // Only the recipient's delivery acknowledgement can set the second tick.
         return true;
       }catch(err){
-        console.error('[chat push android]',err.code||err.message);
+        console.error('[chat push android]',safeFcmCode(err));
+        await recordChatDispatch(device,packet.notification?'system':'native','rejected',safeFcmCode(err));
         if(['messaging/registration-token-not-registered','messaging/invalid-registration-token'].includes(err.code))await FcmDevice.deleteOne({_id:device._id});
         return false;
       }
@@ -102,5 +104,35 @@ async function notifyChatUsers(userIds,data) {
   const webDelivered=w.status==='fulfilled'?w.value:0,fcmDelivered=a.status==='fulfilled'?a.value:0;
   return {webDelivered,fcmDelivered,totalDelivered:webDelivered+fcmDelivered};
 }
-module.exports={notifyChatUsers,sendPushNotification};
+// Diagnostic sends only to the signed-in account's own Android registrations.
+async function testNativePush(userId,mode='native') {
+  if(!['native','system'].includes(mode))return {invalid:true};
+  const user=String(userId);
+  const devices=await FcmDevice.find({user,active:true,platform:'android'}).sort({lastSeenAt:-1}).limit(5).lean();
+  if(!devices.length)return {registered:0,accepted:0,results:[]};
+  let messaging;
+  try { messaging=messagingClient(); } catch (_) {return {registered:devices.length,accepted:0,results:[{state:'firebase-not-configured'}]};}
+  const results=await Promise.all(devices.map(async device=>{
+    const now=new Date();
+    const lock=await FcmDevice.updateOne({_id:device._id,user,active:true,$or:[{lastDiagnosticAt:{$exists:false}},{lastDiagnosticAt:{$lt:new Date(now.getTime()-60000)}}]},{$set:{lastDiagnosticAt:now}});
+    if(!lock.modifiedCount)return {state:'rate-limited'};
+    const tag='rm-diagnostic-'+now.getTime();
+    const title='Rosario Market · Prueba '+(mode==='native'?'nativa':'del sistema');
+    const body='Aviso de diagnóstico: la aplicación no necesita estar abierta.';
+    const packet={token:device.token,data:{type:'diagnostic',recipient:user,title,body,url:'/chatpage',tag},android:{priority:'high',ttl:300000}};
+    if(mode==='system'){
+      packet.notification={title,body};
+      packet.android.notification={channelId:'rm_notifications_v398',icon:'ic_rm_notification',tag,sound:'default',visibility:'private'};
+    }
+    try { await messaging.send(packet);return {state:'accepted'}; }
+    catch(err){return {state:'rejected',code:safeFcmCode(err)};}
+  }));
+  return {registered:devices.length,accepted:results.filter(x=>x.state==='accepted').length,results};
+}
+function safeFcmCode(err) {return /^messaging\/[a-z0-9-]+$/.test(String(err?.code||''))?err.code:'unknown';}
+async function recordChatDispatch(device,mode,state,code=''){
+  try {await FcmDevice.updateOne({_id:device._id,user:device.user,token:device.token},{$set:{lastChatPushAt:new Date(),lastChatPushMode:mode,lastChatPushState:state,lastChatPushCode:code}});}
+  catch (_) { /* Diagnostics must not interfere with delivery. */ }
+}
+module.exports={notifyChatUsers,sendPushNotification,testNativePush};
 
