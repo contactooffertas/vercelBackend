@@ -40,6 +40,9 @@ const productoSchema = new mongoose.Schema(
     },
 
     // ── Moderación / Reportes ────────────────────────────────────────
+    priceHistory: [{amount:Number,at:Date,_id:false}],
+    promoReservation: { type: mongoose.Schema.Types.ObjectId, ref: "PromoCampaign" },
+    promoLive: { type: String, enum: ["CYBER", "BLACK"] },
     paused: { type: Boolean, default: false },
     blocked:       { type: Boolean, default: false },
     blockedReason: { type: String,  default: "" },
@@ -52,7 +55,7 @@ const productoSchema = new mongoose.Schema(
     // ── Nota interna del admin tras moderar ──────────────────────────
     adminNote: { type: String, default: "" },
   },
-  { timestamps: true }
+  { timestamps: true, optimisticConcurrency: true }
 );
 
 productoSchema.index({ location: "2dsphere" });
@@ -63,3 +66,4 @@ productoSchema.index({ underReview: 1, blocked: 1 });
 productoSchema.index({ "flashOffer.active": 1, "flashOffer.endAt": 1 });
 
 module.exports = mongoose.model("Product", productoSchema);
+
