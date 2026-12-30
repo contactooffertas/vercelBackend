@@ -69,10 +69,18 @@ async function notifyChatUsers(userIds,data) {
       // One non-collapsible, high-priority data message lets the native service
       // render the actual chat and acknowledge delivery without opening WebView.
       // The full day TTL permits delivery after connectivity is restored.
-      // Older non-interactive registrations get exactly one system notification.
-      const interactive=device.inlineReply===true;
+      // Inline reply and native delivery are separate capabilities. Current
+      // Android builds deliberately register inlineReply=false but include a
+      // device recovery grant and pushReceipt=true. A notification+data packet
+      // bypasses their FirebaseMessagingService while backgrounded, so they
+      // cannot acknowledge receipt until the activity opens. Deliver chat data
+      // directly to that service instead, including when the process is absent.
+      const nativeDelivery=device.inlineReply===true ||
+        (device.pushReceipt===true && !!device.recoveryExpiresAt);
       const packet={token:device.token,data:packetData,android:{priority:'high',ttl:86400000}};
-      if(!interactive || type==='reaction'){
+      // Keep legacy registrations and reactions on the system presentation path.
+      // Never send both variants for a message (duplicate alerts).
+      if(!nativeDelivery || type==='reaction'){
         packet.notification={title,body};
         packet.android.notification={channelId:'rm_notifications_v398',icon:'ic_rm_notification',sound:'default',visibility:'private',notificationCount:badgeCount,tag,defaultVibrateTimings:true};
       }
