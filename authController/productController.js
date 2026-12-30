@@ -284,12 +284,14 @@ exports.updateProduct = async (req, res) => {
       return res.status(403).json({ message: "No tenés permiso para gestionar este producto" });
     }
 
+    if(product.promoReservation) return res.status(423).json({message:"Producto adherido a una campaña. Quitalo antes de editar; en vivo solo se permite marcar sin stock."});
     const requestedCategory = req.body.category ?? product.category;
     const categoryValidation = await validateProductCategory(business, requestedCategory);
     if (!categoryValidation.ok) {
       return res.status(400).json({ message: categoryValidation.message });
     }
 
+    const previousPrice = require("../utils/promoRules").referencePrice(product);
     const previousPublicId = product.imagePublicId;
     if (req.file) {
       const result = await cloudinary.uploader.upload(req.file.path, { folder: "products" });
@@ -336,6 +338,11 @@ exports.updateProduct = async (req, res) => {
         product.location = { type: "Point", coordinates: biz.location.coordinates };
     }
 
+    const currentPrice=require("../utils/promoRules").referencePrice(product);
+    if(Number.isFinite(previousPrice)&&previousPrice>0&&previousPrice!==currentPrice){
+      const now=new Date();
+      product.priceHistory=[...(product.priceHistory||[]).filter(x=>+new Date(x.at)>+now-30*86400000),{amount:previousPrice,at:now}].slice(-250);
+    }
     await product.save();
     productSaved = true;
     if (previousPublicId && previousPublicId !== product.imagePublicId) {
@@ -352,7 +359,7 @@ exports.updateProduct = async (req, res) => {
 
 exports.deleteProduct = async (req, res) => {
   try {
-    const product = await Product.findOneAndDelete({_id:req.params.id,user:req.user.id});
+    const product = await Product.findOneAndDelete({_id:req.params.id,user:req.user.id,promoReservation:{$exists:false}});
     if (!product) return res.status(404).json({ message: "Producto no encontrado" });
     await safeCloudinaryDestroy(product.imagePublicId);
     res.json({ message: "Producto eliminado" });
@@ -380,6 +387,7 @@ exports.setFlashOffer = async (req, res) => {
       return res.status(403).json({ message: "No tenés permiso para gestionar este producto" });
     }
 
+    if(product.promoReservation) return res.status(423).json({message:"Producto protegido por campaña."});
     if (active === false) {
       product.flashOffer = emptyFlashOffer();
       await product.save();
@@ -912,3 +920,4 @@ exports.getProductShareCard = async (req, res) => {
     res.redirect(302, FRONTEND_URL);
   }
 };
+

@@ -9,6 +9,7 @@ const businessSchema = new mongoose.Schema(
     phone: { type: String, default: "" },
     address: { type: String, default: "" },
     logo: { type: String, default: "" },
+    appearanceTheme: {type:String,enum:["clasico","oceano","grafito","cobre","marfil"],default:"clasico"},
     logoPublicId: { type: String, default: "" },
     owner: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     verified: { type: Boolean, default: false },

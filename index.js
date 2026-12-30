@@ -110,7 +110,19 @@ app.use('/api/videos',require('./routes/videos'));
 app.use('/api/auth',            registerRecoveryRoutes);
 app.use('/api/auth',            authRoutes);
 app.use('/api/user',            userRoutes);
+// Catch up after cold starts before catalog or checkout accesses prices.
+app.use(['/api/products','/api/cart','/api/orders','/api/search','/api/business'], async (_req,res,next)=>{
+  try {
+    await connectDB();
+    const due=await require('./models/promoCampaignModel').exists({slot:'real',$or:[
+      {ends_at:{$lte:new Date()}},{status:'COUNTDOWN_24H',live_starts_at:{$lte:new Date()}}
+    ]});
+    if(due) await require('./utils/promoCampaign').refresh();
+    next();
+  } catch(err){res.status(503).json({message:'Actualizando promociones. Volvé a intentar.'});}
+});
 app.use('/api/business',        hidePublicRatings, busiRoutes);
+app.use('/api/promo', require('./routes/promoRoute'));
 app.use('/api/products',        hidePublicRatings, productRoutes);
 app.use('/api/wanted', require('./routes/wantedRoute'));
 app.use('/api/search',          hidePublicRatings, searchRoutes);
@@ -139,3 +151,4 @@ if (require.main === module) {
     console.log(`✅ Servidor corriendo en http://localhost:${PORT}`);
   });
 }
+

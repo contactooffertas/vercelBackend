@@ -6,11 +6,12 @@ async function changePause(Product, Business, owner, id, paused) {
   }
   const business = await Business.findOne({owner}).select('_id').lean();
   const product = business && await Product.findOneAndUpdate(
-    {_id:id, user:owner, businessId:business._id},
-    {$set:{paused}},
+    {_id:id, user:owner, businessId:business._id,promoReservation:{$exists:false}},
+    {$set:{paused},$inc:{__v:1}},
     {new:true,projection:{_id:1,paused:1}}
   );
   if (!product) return {status:404,message:'Solo quien creó el producto puede cambiar su pausa.'};
   return {status:200, paused:product.paused};
 }
 module.exports = changePause;
+

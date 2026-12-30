@@ -23,7 +23,14 @@ const PRODUCT_POPULATE = {
   },
 };
 
+function currentPrice(product) {
+  const flash=product.flashOffer;
+  const active=flash?.active && +new Date(flash.endAt)>Date.now();
+  return {price:active?(product.originalPrice||product.price)*(1-flash.discount/100):product.price,
+    originalPrice:product.originalPrice||product.price, discount:active?flash.discount:product.discount||0, isFlashOffer:!!active};
+}
 function getFinalUnitPrice(item) {
+  if(item.product && typeof item.product.price==='number') item=currentPrice(item.product);
   if (item.isFlashOffer) return item.price;
   if (item.discount) return item.price * (1 - item.discount / 100);
   return item.price;
@@ -37,13 +44,13 @@ function formatItems(cartItems) {
       _id: i._id,
       productId: i.product._id,
       name: i.product.paused ? i.product.name+" (pausado)" : i.product.name,
-      price: i.price, // este es el que importa: 52000 si fue flash
-      originalPrice: i.originalPrice || i.product.originalPrice || i.product.price,
-      discount: i.discount,
+      price: currentPrice(i.product).price,
+      originalPrice: currentPrice(i.product).originalPrice,
+      discount: currentPrice(i.product).discount,
       image: i.product.image,
-      stock: i.product.stock || 99,
+      stock: i.product.stock ?? 0,
       quantity: i.quantity,
-      isFlashOffer: i.isFlashOffer || false,
+      isFlashOffer: currentPrice(i.product).isFlashOffer,
       businessId: i.product.businessId?._id || i.product.businessId || null,
       businessName: i.product.businessId?.name || null,
       businessPhone: i.product.businessId?.phone || "",
@@ -216,7 +223,7 @@ router.post("/checkout", auth, async (req, res) => {
 
     const cart = await Cart.findOne({ user: req.user.id }).populate({
       path: "items.product",
-      select: "name price discount stock businessId paused",
+      select: "name price originalPrice discount stock businessId paused flashOffer blocked",
       populate: { path: "businessId", select: "name phone owner" },
     });
 
@@ -224,7 +231,7 @@ router.post("/checkout", auth, async (req, res) => {
       return res.status(400).json({ message: "El carrito esta vacio" });
     }
 
-    const unavailable = cart.items.find(item=>!item.product || item.product.paused);
+    const unavailable = cart.items.find(item=>!item.product || item.product.paused || item.product.blocked);
     if(unavailable) return res.status(409).json({message:"Quitá del carrito el producto no disponible: "+(unavailable.product?.name || "producto eliminado")});
     // ── DEBUG: qué trae el carrito justo antes de procesar el checkout ──────
     console.log("[DEBUG cart/checkout] items del cart al iniciar checkout:", cart.items.map(i => ({
@@ -374,3 +381,4 @@ router.post("/checkout", auth, async (req, res) => {
 });
 
 module.exports = router;
+

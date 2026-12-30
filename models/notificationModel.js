@@ -18,4 +18,6 @@ const notificationSchema = new mongoose.Schema(
 
 notificationSchema.index({ userId: 1, read: 1 });
 
+notificationSchema.index({userId:1,"meta.promoKey":1},{unique:true,partialFilterExpression:{"meta.promoKey":{$exists:true}}});
+
 module.exports = mongoose.model("Notification", notificationSchema);
