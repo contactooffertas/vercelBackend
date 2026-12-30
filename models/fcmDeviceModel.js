@@ -10,6 +10,11 @@ const fcmDeviceSchema = new mongoose.Schema({
   active: { type: Boolean, default: true },
   recoveryKeyHash: { type: String, index: true, select: false },
   recoveryExpiresAt: { type: Date },
+  lastDiagnosticAt: {type: Date},
+  lastChatPushAt: {type: Date},
+  lastChatPushMode: {type: String, enum:['native','system']},
+  lastChatPushState: {type: String, enum:['accepted','rejected']},
+  lastChatPushCode: {type: String},
   lastSeenAt: { type: Date, default: Date.now },
 }, { timestamps: true });
 
