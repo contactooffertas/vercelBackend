@@ -43,3 +43,11 @@ test('pause freezes countdown and expiry, resume extends dates by time paused',(
  assert.equal(campaign.pausedAt,undefined);
  assert.equal(nextState(campaign,now+3*DAY,10),'LIVE');
 });
+
+test('campaign creation returns precise errors for invalid dates and thresholds',()=>{
+ const {validateStart}=require('../utils/promoRules');
+ assert.equal(validateStart({type:'CYBER',ends_at:new Date(now+3*DAY),min_products_trigger:10},now),now+3*DAY);
+ for(const ends_at of ['',new Date(now+DAY),new Date(now-1)])assert.throws(()=>validateStart({type:'CYBER',ends_at},now),/24 horas/);
+ assert.throws(()=>validateStart({type:'CYBER',ends_at:new Date(now+3*DAY),min_products_trigger:0},now),/1 a 100/);
+ assert.throws(()=>validateStart({type:'OTHER',ends_at:new Date(now+3*DAY)},now),/Cyber Monday/);
+});
