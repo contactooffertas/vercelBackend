@@ -26,14 +26,20 @@ test("lodging notices target only the correct owner/admin, have stable revision 
   assert.notEqual(service.eventId({...listing,reviewVersion:"next"},"approved"),approved._id);
   assert.equal(submitted.userId,admin._id);
   assert.equal(approved.userId,owner._id);
-  assert.equal(submitted.meta.url,"/hospedaje/admin");
+  assert.equal(submitted.meta.url,"/hospedaje/admin#lodging-listing-id");
+  const received=await service.ensureNotice(listing,"received");
+  assert.equal(received.userId,owner._id);
+  assert.equal(received.meta.url,"/hospedaje/gestion#lodging-listing-id");
+  assert.equal(received.meta.emailState,"not-required");
+  assert.equal((await service.ensureNotice(listing,"received"))._id,received._id);
   assert.equal((await service.ensureNotice(listing,"approved"))._id,approved._id);
-  await Promise.all([service.dispatch(approved),service.dispatch(approved),service.dispatch(submitted)]);
+  await Promise.all([service.dispatch(approved),service.dispatch(approved),service.dispatch(submitted),service.dispatch(received),service.dispatch(received)]);
   assert.equal(emails.length,1);
   assert.equal(emails[0][0],owner.email);
   assert.ok(emails[0][3].includes("&lt;Hotel&gt;"));
   assert.equal(approved.meta.emailState,"sent");
-  assert.equal(pushes.length,2);
+  assert.equal(pushes.length,3);
+  assert.match(service.content(listing,"approved",false).message,/pausada/);
   assert.ok(pushes.every(p=>p.data.transactional===true));
  }finally{Module._load=old;}
 });

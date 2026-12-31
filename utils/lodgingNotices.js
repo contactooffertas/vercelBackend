@@ -7,8 +7,12 @@ const eventId=(listing,kind)=>createHash("sha256").update([String(listing._id),l
 const site="https://www.rosariomarket.com.ar";
 function content(listing,kind,published=true){
  const name=String(listing.name||"Tu alojamiento").slice(0,120);
- if(kind==="submitted")return {title:"Nueva inscripción de hospedaje",message:name+" está pendiente de revisión.",url:"/hospedaje/admin"};
- return {title:"Hospedaje habilitado",message:name+(published?" fue aprobado y ya puede aparecer en Rosario Market.":" fue aprobado; la ficha sigue pausada."),url:"/hospedaje/gestion"};
+ const url="/hospedaje/gestion#lodging-"+String(listing._id);
+ if(kind==="submitted")return {title:"Nueva inscripción de hospedaje",message:name+" está pendiente de revisión.",url:"/hospedaje/admin#lodging-"+String(listing._id)};
+ if(kind==="received")return {title:"¡Recibimos tu inscripción!",message:name+" fue enviado para revisión documental. Todavía no se publica; te avisaremos cuando administración resuelva la solicitud.",url};
+ if(kind==="rejected"||kind==="revoked")return {title:kind==="revoked"?"Revisión de hospedaje retirada":"Tu hospedaje requiere correcciones",message:name+" aún no está publicado. Consultá el motivo y los próximos pasos en Mis hospedajes.",url};
+ if(kind==="blocked")return {title:"Hospedaje bloqueado",message:name+" no está disponible. Consultá el estado en Mis hospedajes.",url};
+ return {title:published?"¡Buenas noticias! Tu hospedaje fue habilitado":"¡Buenas noticias! Tu hospedaje fue aprobado",message:name+(published?" fue aprobado y está habilitado para publicarse en Rosario Market.":" fue aprobado; la ficha sigue pausada. Podés activarla desde Mis hospedajes."),url};
 }
 async function ensureNotice(listing,kind){
  const recipient=kind==="submitted"?await User.findOne({...accountFilter,blocked:{$ne:true}}).select("_id").lean():await User.findOne({_id:listing.owner,verified:true,blocked:{$ne:true}}).select("_id").lean();
