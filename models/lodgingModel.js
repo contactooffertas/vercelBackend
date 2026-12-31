@@ -3,15 +3,17 @@ const {fold}=require("../utils/lodgingInstitutions");
 const point = new mongoose.Schema({type:{type:String,enum:["Point"],default:"Point"},coordinates:{type:[Number],required:true,validate:{validator:v=>Array.isArray(v)&&v.length===2&&v.every(Number.isFinite)&&Math.abs(v[0])<=180&&Math.abs(v[1])<=90&&!(v[0]===0&&v[1]===0),message:"Ubicación inválida"}}},{_id:false});
 const price=new mongoose.Schema({amount:{type:Number,min:1,max:1e10,required:true},unit:{type:String,enum:["month","night"],required:true},currency:{type:String,enum:["ARS"],default:"ARS"}},{_id:false});
 const schema=new mongoose.Schema({
- businessId:{type:mongoose.Schema.Types.ObjectId,ref:"Business",required:true,index:true},
+ businessId:{type:mongoose.Schema.Types.ObjectId,ref:"Business",default:null,index:true},
  owner:{type:mongoose.Schema.Types.ObjectId,ref:"User",required:true,index:true,select:false},
  category:{type:String,default:"hospedaje",required:true,index:true},
  subtype:{type:String,required:true,maxlength:100},
  name:{type:String,required:true,trim:true,maxlength:120},
  neighborhood:{type:String,trim:true,maxlength:100,default:""},
+ street:{type:String,maxlength:100},streetNumber:{type:String,maxlength:7},locality:{type:String,maxlength:50},
+ photosVerified:{type:Boolean,default:false},
  address:{type:String,required:true,trim:true,maxlength:180},
  description:{type:String,trim:true,maxlength:1500,default:""},
- image:{type:String,required:true,maxlength:1000},
+ image:{type:String,default:"",maxlength:1000},
  location:{type:point,required:true},
  price:{type:price,default:null},
  isStudentFriendly:{type:Boolean,default:false},

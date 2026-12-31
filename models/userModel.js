@@ -29,6 +29,7 @@ const userSchema = new mongoose.Schema(
     email:    { type: String, unique: true },
     password: String,
     role:     { type: String, enum: ["user", "seller", "admin"], default: "user" },
+    blocked: { type: Boolean, default: false },
     avatar:        { type: String, default: "/assets/offerton.jpg" },
     avatarPublicId: String,
     businessId:    { type: mongoose.Schema.Types.ObjectId, ref: "Business" },
@@ -97,3 +98,4 @@ userSchema.index({ geoLocation: "2dsphere" }, { sparse: true });
 userSchema.index({ locationEnabled: 1, notificationsEnabled: 1 });
 
 module.exports = mongoose.model("User", userSchema);
+

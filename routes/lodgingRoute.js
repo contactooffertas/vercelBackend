@@ -1,6 +1,6 @@
 const router=require("express").Router();
 const mongoose=require("mongoose");
-const Category=require("../models/categoryModel"),Lodging=require("../models/lodgingModel"),Review=require("../models/lodgingReviewModel"),Business=require("../models/businessModel"),User=require("../models/userModel");
+const Category=require("../models/categoryModel"),Lodging=require("../models/lodgingModel"),Review=require("../models/lodgingReviewModel"),Business=require("../models/businessModel"),ServiceProvider=require("../models/serviceProviderModel"),User=require("../models/userModel");
 const auth=require("../middleware/authMiddleware");
 const {institutions,matchInstitution,fold}=require("../utils/lodgingInstitutions");
 const {ensureCategories}=require("../utils/searchService");
@@ -21,7 +21,7 @@ const {isAdminCommerceId}=require('../utils/adminCommerce');
 const {take}=require('../trafficGuard');
 const upload=require('multer')({storage:require('multer').memoryStorage(),limits:{fileSize:V.maxBytes,files:1,fields:0,parts:2}}).single('proof');
 const available=V.publicFilter;
-const checkUser=async(req)=>{const owner=oid(req.user.id);if(!await User.exists({_id:owner,verified:true}))throw fail(403,'Verificá tu correo primero.');return owner;};
+const checkUser=async(req)=>{const owner=oid(req.user.id);if(!await User.exists({_id:owner,verified:true,blocked:{$ne:true}}))throw fail(403,'Verificá tu correo primero.');return owner;};
 const checkAdmin=async(req)=>{if(!await isAdminCommerceId(req.user.id))throw fail(403,'Solo administración oficial.');};
 const rate=(owner,action,burst)=>{if(!take('lodging:'+action+':'+owner,burst,burst/6))throw fail(429,'Esperá unos minutos e intentá nuevamente.');};
 const scope=(d)=>[d.lodging,d.owner,d.revision,d.kind].join(':');
@@ -29,14 +29,26 @@ const proofQuery=(doc)=>({lodging:doc._id,revision:doc.reviewVersion,expiresAt:{
 const proofsFor=doc=>Evidence.find(proofQuery(doc)).select('kind hash expiresAt').lean();
 
 const publicStages=[
+ {$lookup:{from:User.collection.name,localField:"owner",foreignField:"_id",as:"account",pipeline:[{$match:{verified:true,blocked:{$ne:true}}},{$project:{_id:1}}]}},
+ {$match:{"account.0":{$exists:true}}},
  {$lookup:{from:Business.collection.name,localField:"businessId",foreignField:"_id",as:"business",let:{listingOwner:"$owner"},pipeline:[{$match:{blocked:{$ne:true},suspended:{$ne:true},categories:"hospedaje",$expr:{$eq:["$owner","$$listingOwner"]}}},{$project:{name:1,phone:1,logo:1}}]}},
- {$unwind:"$business"}
+ {$lookup:{from:Business.collection.name,localField:"owner",foreignField:"owner",as:"blockedBusiness",pipeline:[{$match:{$or:[{blocked:true},{suspended:true}]}},{$limit:1},{$project:{_id:1}}]}},
+ {$lookup:{from:ServiceProvider.collection.name,localField:"owner",foreignField:"owner",as:"blockedProfessional",pipeline:[{$match:{blocked:true}},{$limit:1},{$project:{_id:1}}]}},
+ {$match:{$or:[{businessId:{$ne:null},"business.0":{$exists:true}},{businessId:null,"blockedBusiness.0":{$exists:false},"blockedProfessional.0":{$exists:false}}]}},
+ {$set:{business:{$ifNull:[{$arrayElemAt:["$business",0]},null]}}}
 ];
+const photoBase="https://new-backend-lovat.vercel.app/api/lodging/";
+const imageURL=(kind)=>({$concat:[photoBase,{$toString:"$_id"},"/photo/"+kind]});
+const ownerAllowed=async(doc,owner)=>{
+ if(!await User.exists({_id:owner,verified:true,blocked:{$ne:true}}))return false;
+ if(doc.businessId)return !!await Business.exists({_id:doc.businessId,owner,blocked:{$ne:true},suspended:{$ne:true},categories:"hospedaje"});
+ return !await Business.exists({owner,$or:[{blocked:true},{suspended:true}]})&&!await ServiceProvider.exists({owner,blocked:true});
+};
 const ratings=[
  {$lookup:{from:Review.collection.name,localField:"_id",foreignField:"lodging",as:"reviews",pipeline:[{$match:{status:"approved"}},{$group:{_id:null,rating:{$avg:"$rating"},reviewCount:{$sum:1}}}]}},
  {$set:{rating:{$ifNull:[{$arrayElemAt:["$reviews.rating",0]},0]},reviewCount:{$ifNull:[{$arrayElemAt:["$reviews.reviewCount",0]},0]}}}
 ];
-const project={$project:{name:1,subtype:1,description:1,neighborhood:1,address:1,image:1,location:1,price:1,isStudentFriendly:1,flexible:1,addressVerified:1,business:1,distanceMeters:1,rating:1,reviewCount:1,reviewedAt:1,verifiedUntil:1,updatedAt:1}};
+const project={$project:{name:1,subtype:1,description:1,neighborhood:1,address:1,image:imageURL("front"),photos:V.photoKinds.map(imageURL),location:1,price:1,isStudentFriendly:1,flexible:1,addressVerified:1,business:1,distanceMeters:1,rating:1,reviewCount:1,reviewedAt:1,verifiedUntil:1,updatedAt:1}};
 router.get("/config",wrap(async(req,res)=>{const cat=await activeCategory();res.json({active:!!cat,subcategories:cat?.subcategories||[],institutions:cat?institutions:[]});}));
 router.get("/",wrap(async(req,res)=>{
  const cat=await requiredCategory();
@@ -74,39 +86,40 @@ router.get("/mine",auth,wrap(async(req,res)=>{
 async function save(req,res){
  const cat=await requiredCategory(),data=req.body||{},owner=oid(req.user.id);
  await checkUser(req);rate(owner,"save",10);if(!req.params.id&&await Lodging.countDocuments({owner})>=10)throw fail(409,"Límite de diez fichas por cuenta. Contactá a administración.");
- const business=await Business.findOne({_id:oid(data.businessId),owner,blocked:{$ne:true},suspended:{$ne:true},categories:"hospedaje"}).select("name location address logo").lean();
- if(!business)throw fail(403,"El negocio debe ser tuyo y tener el rubro Hospedaje.");
+ const business=data.businessId?await Business.findOne({_id:oid(data.businessId),owner,blocked:{$ne:true},suspended:{$ne:true},categories:"hospedaje"}).select("name location address").lean():null;
+ if(data.businessId&&!business)throw fail(403,"El negocio debe ser tuyo y tener el rubro Hospedaje.");
+ if(!await ownerAllowed({businessId:business?._id},owner))throw fail(403,"No se puede inscribir desde esta cuenta.");
  let doc=req.params.id?await Lodging.findOne({_id:oid(req.params.id),owner}).select("+owner"):new Lodging({owner,category:"hospedaje"});
  if(!doc)throw fail(404,"Ficha no encontrada");
  if(doc.blocked)throw fail(403,"Ficha bloqueada por administración");
  if(doc.category!=="hospedaje")throw fail(409,"Categoría de la ficha modificada");
  if(!cat.subcategories.some(s=>s.slug===data.subtype))throw fail(400,"Elegí un tipo de alojamiento");
- const name=string(data.name,120),address=string(data.address,180)||business.address;
- if(!name||!address)throw fail(400,"Completá el nombre y domicilio");
- const location=coordinate(data.lat,data.lng)||business.location?.coordinates;
- if(!Array.isArray(location)||location.length!==2||!location.every(Number.isFinite)||location[0]===0&&location[1]===0||location[0]<-61.0||location[0]>-60.3||location[1]<-33.3||location[1]>-32.6)throw fail(400,"Marcá una ubicación en Rosario o su área cercana.");
- const image=string(data.image,1000)||business.logo;
- let trustedImage=false;try{const url=new URL(image);trustedImage=url.protocol==='https:'&&['res.cloudinary.com','www.rosariomarket.com.ar','rosariomarket.com.ar'].includes(url.hostname)&&!url.username&&!url.password;}catch{}
- if(!image||(!trustedImage&&!/^\/assets\/[\w./-]+$/.test(image)))throw fail(400,"Usá una foto de tu perfil comercial o alojada en Rosario Market/Cloudinary.");
+ const name=string(data.name,120),exact=V.exactAddress(data.street,data.streetNumber,data.locality);
+ if(!name||!exact)throw fail(400,"Ingresá calle, altura exacta y localidad.");
+ const {address,street,number,locality}=exact;
+ const location=coordinate(data.lat,data.lng);
+ if(!Array.isArray(location)||location.length!==2||!location.every(Number.isFinite)||location[0]<-61.0||location[0]>-60.3||location[1]<-33.3||location[1]>-32.6)throw fail(400,"Ubicá el alojamiento en Rosario o su área cercana.");
  const description=string(data.description,1500),neighborhood=string(data.neighborhood,100);
  if(await findForbiddenInObject({name,address,description,neighborhood}))throw fail(400,"El contenido contiene términos no permitidos.");
  let price=null;if(data.amount!==""&&data.amount!==undefined&&data.amount!==null){const amount=Number(data.amount);if(!Number.isFinite(amount)||amount<=0||amount>1e10||!["month","night"].includes(data.unit))throw fail(400,"Precio inválido");price={amount,unit:data.unit,currency:"ARS"};}
  const oldRevision=doc.reviewVersion;
- Object.assign(doc,{verificationStatus:'draft',reviewVersion:randomUUID(),addressVerified:false,reviewSubmittedAt:null,reviewedAt:null,verifiedUntil:null,reviewer:null,reviewReference:null,reviewHashes:[],reviewNote:null});
- Object.assign(doc,{name,address,location:{type:"Point",coordinates:location},businessId:business._id,subtype:data.subtype,description,neighborhood,image,price,isStudentFriendly:data.isStudentFriendly===true,flexible:data.flexible===true,active:data.active!==false});
+ Object.assign(doc,{verificationStatus:'draft',reviewVersion:randomUUID(),addressVerified:false,photosVerified:false,reviewSubmittedAt:null,reviewedAt:null,verifiedUntil:null,reviewer:null,reviewReference:null,reviewHashes:[],reviewNote:null});
+ Object.assign(doc,{name,address,street,streetNumber:number,locality,location:{type:"Point",coordinates:location},businessId:business?._id||null,subtype:data.subtype,description,neighborhood,image:"",price,isStudentFriendly:data.isStudentFriendly===true,flexible:data.flexible===true,active:data.active!==false});
  await doc.save();if(oldRevision)await Evidence.deleteMany({lodging:doc._id,revision:oldRevision});res.status(req.params.id?200:201).json({id:doc._id});
 }
 router.post("/mine",auth,wrap(save));
 router.post('/mine/:id/evidence/:kind',auth,wrap(async(req,res)=>{
- const owner=await checkUser(req);rate(owner,'proof',12);
+ const owner=await checkUser(req);rate(owner,'proof',18);
  const doc=await Lodging.findOne({_id:oid(req.params.id),owner,blocked:false,verificationStatus:{$in:['draft','rejected']}}).lean();
  if(!doc||!V.kinds.includes(req.params.kind))throw fail(409,'Ficha o documento no disponible para edición.');
  await new Promise((resolve,reject)=>upload(req,res,e=>e?reject(fail(400,'Adjuntá una imagen JPG o PNG de hasta 750 KB.')):resolve()));
  const file=req.file;if(!file||!V.isImage(file.buffer,file.mimetype))throw fail(400,'Imagen JPG o PNG inválida (máximo 750 KB).');
  await Evidence.init();
  const meta={lodging:doc._id,owner,revision:doc.reviewVersion,kind:req.params.kind};
- const hash=createHash('sha256').update(file.buffer).digest('hex');
- try{await Evidence.create({...meta,mime:file.mimetype,hash,...V.encrypt(file.buffer,scope(meta)),expiresAt:new Date(Date.now()+90*V.day)});}catch(e){if(e.code===11000)throw fail(409,'Ya hay un documento de este tipo. Editá la ficha si necesitás reemplazarlo.');throw e;}
+ const photo=V.photoKinds.includes(meta.kind);const bytes=photo?V.normalizePhoto(file.buffer,file.mimetype):file.buffer;if(!bytes)throw fail(400,'Foto inválida. Elegí una foto JPG nítida del lugar.');
+ const hash=createHash('sha256').update(bytes).digest('hex');
+ if(photo&&await Evidence.exists({lodging:doc._id,revision:doc.reviewVersion,kind:{$in:V.photoKinds},hash}))throw fail(409,'Esa foto ya fue adjuntada. Elegí otra vista del lugar.');
+ try{await Evidence.create({...meta,mime:file.mimetype,hash,...V.encrypt(bytes,scope(meta)),expiresAt:new Date(Date.now()+90*V.day)});}catch(e){if(e.code===11000)throw fail(409,'Ya hay un documento de este tipo. Editá la ficha si necesitás reemplazarlo.');throw e;}
  if(!await Lodging.exists({_id:doc._id,reviewVersion:doc.reviewVersion,verificationStatus:{$in:['draft','rejected','pending','approved']},blocked:false})){await Evidence.deleteOne(meta);throw fail(409,'La ficha cambió; volvé a adjuntar.');}
  res.status(201).json({ok:true});
 }));
@@ -115,9 +128,10 @@ router.post('/mine/:id/submit',auth,wrap(async(req,res)=>{
  if(req.body?.accepted!==true)throw fail(400,'Aceptá las condiciones de inscripción.');
  const cat=await requiredCategory();
  const doc=await Lodging.findOne({_id:oid(req.params.id),owner,blocked:false}).lean();
- if(!doc||!cat.subcategories.some(s=>s.slug===doc.subtype)||!V.canSubmit(doc.verificationStatus,await proofsFor(doc)))throw fail(409,'Completá los documentos requeridos.');
- if(!await Business.exists({_id:doc.businessId,owner,blocked:{$ne:true},suspended:{$ne:true},categories:'hospedaje'}))throw fail(403,'Negocio no disponible.');
- const result=await Lodging.updateOne({_id:doc._id,reviewVersion:doc.reviewVersion,verificationStatus:{$in:['draft','rejected']},blocked:false},{$set:{verificationStatus:'pending',reviewSubmittedAt:new Date(),addressVerified:false,verifiedUntil:null,reviewNote:null}});
+ if(!doc||!cat.subcategories.some(s=>s.slug===doc.subtype)||!V.canSubmit(doc.verificationStatus,await proofsFor(doc)))throw fail(409,'Adjuntá los tres documentos y las tres fotos diferentes requeridas.');
+ if(!V.exactAddress(doc.street,doc.streetNumber,doc.locality))throw fail(409,'Completá la dirección exacta antes de enviar.');
+ if(!await ownerAllowed(doc,owner))throw fail(403,'Cuenta o negocio no disponible.');
+ const result=await Lodging.updateOne({_id:doc._id,reviewVersion:doc.reviewVersion,verificationStatus:{$in:['draft','rejected']},blocked:false},{$set:{verificationStatus:'pending',reviewSubmittedAt:new Date(),addressVerified:false,photosVerified:false,verifiedUntil:null,reviewNote:null}});
  if(!result.modifiedCount)throw fail(409,'La ficha cambió; recargá.');
  res.json({ok:true});
 }));
@@ -158,19 +172,42 @@ router.post('/:id/apply',auth,wrap(async(req,res)=>{
  if(!existing){try{existing=await Application.create({...filter,...values});}catch(e){if(e.code!==11000)throw e;existing=await Application.findOne(filter).lean();}}
  res.json({ok:true,status:existing.status});
 }));
+router.get('/:id/photo/:kind',wrap(async(req,res)=>{
+ if(!V.photoKinds.includes(req.params.kind))throw fail(404,'Foto no disponible.');
+ const cat=await requiredCategory();
+ const [doc]=await Lodging.aggregate([{$match:{_id:oid(req.params.id),...available(),subtype:{$in:cat.subcategories.map(x=>x.slug)}}},...publicStages,{$project:{reviewVersion:1,reviewHashes:1}}]).option({maxTimeMS:5000});
+ if(!doc)throw fail(404,'Foto no disponible.');
+ const proof=await Evidence.findOne({...proofQuery(doc),kind:req.params.kind,hash:{$in:doc.reviewHashes||[]}}).select('+data +iv +tag');
+ if(!proof)throw fail(404,'Foto no disponible.');
+ const bytes=V.decrypt(proof,scope(proof));
+ if(!V.normalizePhoto(bytes,proof.mime)||createHash('sha256').update(bytes).digest('hex')!==proof.hash)throw fail(404,'Foto no disponible.');
+ res.set({'Content-Type':'image/jpeg','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'"}).send(bytes);
+}));
+router.get('/:id/contact',auth,wrap(async(req,res)=>{
+ const user=await checkUser(req),listing=await getPublic(req.params.id);
+ const doc=await Lodging.findOne({_id:listing._id,...available()}).select('+owner').lean();
+ if(!doc||String(doc.owner)===String(user))throw fail(403,'Contacto no disponible.');
+ res.json({participantId:doc.owner});
+}));
 router.get("/:id",wrap(async(req,res)=>res.json(await getPublic(req.params.id))));
+router.get('/:id/reviews',wrap(async(req,res)=>{
+ const listing=await getPublic(req.params.id);
+ const items=await Review.find({lodging:listing._id,status:'approved',comment:{$exists:true,$ne:''}}).select('rating comment updatedAt -_id').sort({updatedAt:-1}).limit(30).lean();
+ res.json({items});
+}));
 router.post("/:id/review",auth,wrap(async(req,res)=>{
  const lodging=await getPublic(req.params.id),reviewer=oid(req.user.id);
- const user=await User.findById(reviewer).select("verified").lean();if(!user?.verified)throw fail(403,"Verificá tu correo.");
- if(await Business.exists({_id:lodging.business._id,owner:reviewer}))throw fail(403,"No podés puntuar tu alojamiento.");
+ await checkUser(req);rate(reviewer,"review",6);
+ if(await Lodging.exists({_id:lodging._id,owner:reviewer}))throw fail(403,"No podés puntuar tu alojamiento.");
  const rating=Number(req.body.rating);if(!Number.isInteger(rating)||rating<1||rating>5)throw fail(400,"Elegí de 1 a 5 estrellas.");
- await Review.findOneAndUpdate({lodging:lodging._id,reviewer},{$set:{rating,status:"pending"}},{upsert:true,runValidators:true});
+ const comment=string(req.body.comment,500);if(comment.length<10||typeof req.body.comment!=="string"||req.body.comment.length>500||await findForbiddenInObject({comment}))throw fail(400,"Escribí una reseña de 10 a 500 caracteres, sin contenido prohibido.");
+ await Review.findOneAndUpdate({lodging:lodging._id,reviewer},{$set:{rating,comment,status:"pending"}},{upsert:true,runValidators:true});
  res.json({ok:true,message:"Tu valoración está pendiente de moderación. No certifica una estadía."});
 }));
 module.exports=router;
 module.exports.adminList=wrap(async(req,res)=>{
  await checkAdmin(req);
- const [items,reviews]=await Promise.all([Lodging.find().select("name address location addressVerified active blocked category verificationStatus reviewVersion reviewSubmittedAt reviewedAt verifiedUntil reviewNote").sort({reviewSubmittedAt:-1,updatedAt:-1}).limit(100).lean(),Review.find({status:"pending"}).select("rating lodging").populate("lodging","name").sort({createdAt:1}).limit(100).lean()]);
+ const [items,reviews]=await Promise.all([Lodging.find().select("name address location addressVerified photosVerified active blocked category verificationStatus reviewVersion reviewSubmittedAt reviewedAt verifiedUntil reviewNote").sort({reviewSubmittedAt:-1,updatedAt:-1}).limit(100).lean(),Review.find({status:"pending"}).select("rating comment lodging updatedAt").populate("lodging","name").sort({createdAt:1}).limit(100).lean()]);
  const evidence=items.length?await Evidence.find({lodging:{$in:items.map(i=>i._id)},expiresAt:{$gt:new Date()}}).select('lodging revision kind expiresAt').lean():[];
  res.json({items:items.map(i=>({...i,proofs:evidence.filter(e=>String(e.lodging)===String(i._id)&&e.revision===i.reviewVersion)})),reviews});
 });
@@ -188,15 +225,17 @@ module.exports.adminVerify=wrap(async(req,res)=>{
  let updates;
  if(body.action==='approve'){
   if(String(doc.owner)===String(req.user.id))throw fail(403,'La cuenta revisora no puede aprobar su propia ficha.');
-  if(doc.blocked||doc.verificationStatus!=='pending'||body.revision!==doc.reviewVersion||!V.approvalValid(body))throw fail(409,'Revisá los tres controles, referencia y vencimiento (máximo 180 días).');
+  if(doc.blocked||doc.verificationStatus!=='pending'||body.revision!==doc.reviewVersion||!V.approvalValid(body))throw fail(409,'Revisá documentos, fotos, referencia y vencimiento (máximo 180 días).');
   const proofs=await proofsFor(doc);
-  if(!V.canSubmit('draft',proofs))throw fail(409,'Faltan documentos vigentes.');
-  updates={verificationStatus:'approved',addressVerified:true,verifiedUntil:new Date(body.verifiedUntil),reviewedAt:new Date(),reviewer:oid(req.user.id),reviewReference:body.reference.trim(),reviewHashes:proofs.map(x=>x.hash),reviewNote:null};
+  if(!V.canSubmit('draft',proofs)||!V.exactAddress(doc.street,doc.streetNumber,doc.locality)||!await ownerAllowed(doc,doc.owner))throw fail(409,'Faltan documentos, fotos distintas, domicilio exacto o cuenta habilitada.');
+  // Keep only approved public photos for the validity of the review; private documents retain their original TTL.
+  await Evidence.updateMany({...proofQuery(doc),kind:{$in:V.photoKinds}},{$max:{expiresAt:new Date(body.verifiedUntil)}});
+  updates={verificationStatus:'approved',addressVerified:true,photosVerified:true,verifiedUntil:new Date(body.verifiedUntil),reviewedAt:new Date(),reviewer:oid(req.user.id),reviewReference:body.reference.trim(),reviewHashes:proofs.map(x=>x.hash),reviewNote:null};
  }else if(body.action==='reject'||body.action==='revoke'){
   if(body.revision!==doc.reviewVersion||typeof body.note!=='string'||body.note.trim().length<5||body.note.length>500)throw fail(400,'Indicá el motivo.');
-  updates={verificationStatus:'rejected',addressVerified:false,verifiedUntil:null,reviewNote:body.note.trim(),reviewedAt:new Date(),reviewer:oid(req.user.id)};
- }else if(body.action==='block')updates={blocked:true,verificationStatus:'rejected',addressVerified:false,verifiedUntil:null,reviewNote:'Bloqueado por administración.'};
- else if(body.action==='unblock')updates={blocked:false,verificationStatus:'draft',addressVerified:false,verifiedUntil:null,reviewVersion:randomUUID()};
+  updates={verificationStatus:'rejected',addressVerified:false,photosVerified:false,verifiedUntil:null,reviewNote:body.note.trim(),reviewedAt:new Date(),reviewer:oid(req.user.id)};
+ }else if(body.action==='block')updates={blocked:true,verificationStatus:'rejected',addressVerified:false,photosVerified:false,verifiedUntil:null,reviewNote:'Bloqueado por administración.'};
+ else if(body.action==='unblock')updates={blocked:false,verificationStatus:'draft',addressVerified:false,photosVerified:false,verifiedUntil:null,reviewVersion:randomUUID()};
  else throw fail(400,'Acción inválida.');
  filter.blocked=doc.blocked;
  if(!(await Lodging.updateOne(filter,{$set:updates})).modifiedCount)throw fail(409,'Ficha modificada o sin cambios.');
@@ -204,7 +243,7 @@ module.exports.adminVerify=wrap(async(req,res)=>{
 });
 module.exports.adminReview=wrap(async(req,res)=>{
  await checkAdmin(req);
- if(!["approved","rejected"].includes(req.body.status))throw fail(400,"Estado inválido");
- const review=await Review.findOneAndUpdate({_id:oid(req.params.id),status:"pending"},{$set:{status:req.body.status}},{new:true});if(!review)throw fail(409,"Valoración ya revisada");res.json({ok:true});
+ if(!["approved","rejected"].includes(req.body.status)||!req.body.updatedAt||!Number.isFinite(new Date(req.body.updatedAt).getTime()))throw fail(400,"Estado inválido");
+ const review=await Review.findOneAndUpdate({_id:oid(req.params.id),status:"pending",updatedAt:new Date(req.body.updatedAt)},{$set:{status:req.body.status}},{new:true});if(!review)throw fail(409,"Valoración ya revisada");res.json({ok:true});
 });
 
