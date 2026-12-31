@@ -3,7 +3,7 @@ const crypto=require('node:crypto');
 const FEE=10000, TERMS='cadeteria-2026-12-v1', DAY=86400000, PRESENCE=3*60000, RADIUS=5, OFFER_MS=15*60000;
 const defaults={base:2200,perKm:650,perMinute:40,small:0,medium:500};
 const legacy={base:1500,perKm:500,small:0,medium:500,large:1000};
-function pricingConfig(c){const old=c&&c.perMinute==null&&Object.keys(legacy).every(k=>c[k]===legacy[k]);return {...defaults,...(!old&&c?Object.fromEntries(Object.keys(defaults).filter(k=>Number.isFinite(c[k])).map(k=>[k,c[k]])):{}),enabled:c?.enabled===true};}
+function pricingConfig(c){const old=c&&c.perMinute==null&&Object.keys(legacy).every(k=>c[k]===legacy[k]);return {...defaults,...(!old&&c?Object.fromEntries(Object.keys(defaults).filter(k=>Number.isFinite(c[k])).map(k=>[k,c[k]])):{}),enabled:c?.enabled===true,autoPricing:c?.autoPricing!==false};}
 const parcelLimits={small:{kg:2,cm:[30,25,20]},medium:{kg:5,cm:[40,30,30]}};
 function validateSize(size){if(!Object.hasOwn(parcelLimits,size))throw fail(400,'Solo paquetes pequeños o medianos de hasta 5 kg.');return parcelLimits[size];}
 function validateParcel(size,confirmed){validateSize(size);if(confirmed!==true)throw fail(400,'Confirmá que el paquete cumple los límites de peso, dimensiones y seguridad.');}
@@ -11,19 +11,22 @@ const fail=(status,message)=>Object.assign(Error(message),{status});
 function text(v,min,max){if(typeof v!=='string'||v.trim().length<min||v.trim().length>max)throw fail(400,'Completá los datos solicitados.');return v.trim();}
 function point(v){if(!Array.isArray(v)||v.length!==2||v.some(x=>typeof x!=='number'||!Number.isFinite(x))||v[0]<-61.1||v[0]>-60.25||v[1]<-33.45||v[1]>-32.5)throw fail(400,'Seleccioná una ubicación en Rosario o su zona cercana.');return v;}
 function km(a,b){point(a);point(b);const r=Math.PI/180,dy=(b[1]-a[1])*r,dx=(b[0]-a[0])*r,x=Math.sin(dy/2)**2+Math.cos(a[1]*r)*Math.cos(b[1]*r)*Math.sin(dx/2)**2;return 6371*2*Math.asin(Math.sqrt(Math.min(1,x)));}
-function priceForRoute(distance,duration,size,rates=defaults,supply=0,demand=0){
+function priceForRoute(distance,duration,size,rates=defaults,supply=0,demand=0,marketFactor=1){
  validateSize(size);
  if(!Number.isFinite(distance)||distance<0||distance>50||!Number.isFinite(duration)||duration<1)throw fail(400,'El recorrido supera el área de servicio.');
  // The demand factor is bounded; no increase when there is no measured supply.
  const multiplier=supply>0?Math.min(1.25,1+Math.max(0,demand/supply-1)*0.10):1;
  const base=rates.base,distanceCost=distance*rates.perKm,timeCost=duration*rates.perMinute,packageCost=rates[size];
  const subtotal=base+distanceCost+timeCost+packageCost;
- return {distanceKm:Math.round(distance*100)/100,durationMinutes:duration,amount:Math.max(100,Math.round(subtotal*multiplier/10)*10),currency:'ARS',size,multiplier:Math.round(multiplier*100)/100,breakdown:{base,distance:Math.round(distanceCost),time:Math.round(timeCost),package:packageCost,demand:Math.round(subtotal*(multiplier-1))}};
+ const market=Number.isFinite(marketFactor)?Math.max(.8,Math.min(1.2,marketFactor)):1;
+ const adjusted=subtotal*market;
+ const marketReference=Math.min(500000,Math.max(100,Math.round(subtotal*multiplier/10)*10));
+ return {distanceKm:Math.round(distance*100)/100,durationMinutes:duration,amount:Math.min(500000,Math.max(100,Math.round(adjusted*multiplier/10)*10)),marketReference,currency:'ARS',size,multiplier:Math.round(multiplier*100)/100,breakdown:{base:Math.round(base),distance:Math.round(distanceCost),time:Math.round(timeCost),package:Math.round(packageCost),market:Math.round(adjusted-subtotal),demand:Math.round(adjusted*(multiplier-1))}};
 }
-function estimate(a,b,size,rates=defaults,supply=0,demand=0){
+function estimate(a,b,size,rates=defaults,supply=0,demand=0,marketFactor=1){
  // Road-distance approximation; never claim that this is a measured street route.
  const straight=km(a,b),distance=straight*1.2,duration=Math.max(3,Math.ceil(distance*5));
- return {...priceForRoute(distance,duration,size,rates,supply,demand),method:'estimated-route',straightLineKm:Math.round(straight*100)/100};
+ return {...priceForRoute(distance,duration,size,rates,supply,demand,marketFactor),method:'estimated-route',straightLineKm:Math.round(straight*100)/100};
 }
 function amount(v){if(typeof v!=='number'||!Number.isSafeInteger(v)||v<100||v>500000)throw fail(400,'Ingresá un monto válido en pesos.');return v;}
 function normalizeDni(v){const s=String(v??'').replace(/[.\s]/g,'');if(!/^\d{7,8}$/.test(s))throw fail(400,'Ingresá un DNI válido.');return s.replace(/^0+/,'');}
