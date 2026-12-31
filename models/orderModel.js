@@ -16,6 +16,7 @@ const orderSchema = new mongoose.Schema({
     enum:    ["pending", "confirmed", "shipped", "delivered", "returned"],
     default: "pending",
   },
+  deliveryMode: {type:String,enum:["local_pickup","courier"],default:undefined},
   businessName:  { type: String, default: "" },
   businessPhone: { type: String, default: "" },
   businessId:    { type: mongoose.Schema.Types.ObjectId, ref: "Business" },
@@ -70,3 +71,4 @@ const orderSchema = new mongoose.Schema({
   },
 }, { timestamps: true });
 module.exports = mongoose.model("Order", orderSchema);
+

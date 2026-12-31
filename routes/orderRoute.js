@@ -92,6 +92,7 @@ router.get("/my", auth, async (req, res) => {
       date:          o.date || o.createdAt,
       total:         o.total,
       status:        o.status,
+      deliveryMode: o.deliveryMode || null,
       businessName:  o.businessName  || "",
       businessPhone: o.businessPhone || "",
       businessId:    o.businessId    || null,
@@ -160,6 +161,7 @@ router.get("/seller", auth, async (req, res) => {
       date:          o.date || o.createdAt,
       total:         o.total,
       status:        o.status,
+      deliveryMode: o.deliveryMode || null,
       businessName:  o.businessName  || "",
       businessPhone: o.businessPhone || "",
       buyerRating:   o.buyerRating   || null,
@@ -735,4 +737,5 @@ router.post("/:id/rate-buyer", auth, async (req, res) => {
 });
 
 module.exports = router;
+
 

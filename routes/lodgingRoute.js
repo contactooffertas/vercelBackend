@@ -81,11 +81,11 @@ router.get("/",wrap(async(req,res)=>{
 // Private notifications in the existing bell, across devices.
 router.get("/notices",auth,wrap(async(req,res)=>{
  const user=oid(req.user.id);
- const rows=await Notice.find({userId:user,read:false,"meta.lodgingEvent":{$in:["submitted","approved"]}}).select("title message meta.url").sort({createdAt:-1}).limit(20).lean();
- res.json(rows.map(n=>({id:String(n._id),title:n.title,body:n.message,url:n.meta.url,kind:"lodging"})));
+ const rows=await Notice.find({userId:user,read:false,$or:[{"meta.lodgingEvent":{$in:["submitted","approved"]}},{"meta.courierKey":{$exists:true}}]}).select("title message meta.url meta.courierKey").sort({createdAt:-1}).limit(20).lean();
+ res.json(rows.map(n=>({id:String(n._id),title:n.title,body:n.message,url:n.meta.url,kind:n.meta.courierKey?"courier":"lodging"})));
 }));
 router.patch("/notices/:id/read",auth,wrap(async(req,res)=>{
- await Notice.updateOne({_id:oid(req.params.id),userId:oid(req.user.id),"meta.lodgingEvent":{$in:["submitted","approved"]}},{$set:{read:true}});
+ await Notice.updateOne({_id:oid(req.params.id),userId:oid(req.user.id),$or:[{"meta.lodgingEvent":{$in:["submitted","approved"]}},{"meta.courierKey":{$exists:true}}]},{$set:{read:true}});
  res.json({ok:true});
 }));
 router.get("/mine",auth,wrap(async(req,res)=>{
@@ -268,4 +268,5 @@ module.exports.adminReview=wrap(async(req,res)=>{
  if(!["approved","rejected"].includes(req.body.status)||!req.body.updatedAt||!Number.isFinite(new Date(req.body.updatedAt).getTime()))throw fail(400,"Estado inválido");
  const review=await Review.findOneAndUpdate({_id:oid(req.params.id),status:"pending",updatedAt:new Date(req.body.updatedAt)},{$set:{status:req.body.status}},{new:true});if(!review)throw fail(409,"Valoración ya revisada");res.json({ok:true});
 });
+
 
