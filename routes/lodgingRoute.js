@@ -2,7 +2,8 @@ const router=require("express").Router();
 const mongoose=require("mongoose");
 const Category=require("../models/categoryModel"),Lodging=require("../models/lodgingModel"),Review=require("../models/lodgingReviewModel"),Business=require("../models/businessModel"),ServiceProvider=require("../models/serviceProviderModel"),User=require("../models/userModel");
 const auth=require("../middleware/authMiddleware");
-const {institutions,matchInstitution,fold}=require("../utils/lodgingInstitutions");
+const {institutions}=require("../utils/lodgingInstitutions");
+const {parseLodgingQuery,queryClause,chooseReference,sortFor,searchStages,canSuggest}=require("../utils/lodgingSearch");
 const {ensureCategories}=require("../utils/searchService");
 const {findForbiddenInObject}=require("../utils/contentPolicy");
 const fail=(status,message)=>Object.assign(new Error(message),{status});
@@ -10,7 +11,6 @@ const wrap=fn=>async(req,res)=>{try{res.set("Cache-Control","private, no-store")
 const oid=id=>{if(typeof id!=="string"||!mongoose.isValidObjectId(id))throw fail(400,"Identificador inválido");return new mongoose.Types.ObjectId(id);};
 const activeCategory=async()=>{await ensureCategories();return Category.findOne({slug:"hospedaje",active:true}).lean();};
 const requiredCategory=async()=>{const cat=await activeCategory();if(!cat)throw fail(404,"Hospedaje no disponible.");return cat;};
-const escapeRegex=s=>s.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
 const string=(value,max)=>{if(typeof value!=="string")return "";return value.trim().slice(0,max);};
 const int=(v,fallback,max)=>{const n=Number(v??fallback);if(!Number.isInteger(n)||n<0||n>max)throw fail(400,"Página inválida");return n;};
 const coordinate=(lat,lng)=>{if(lat===undefined&&lng===undefined)return null;const a=Number(lat),b=Number(lng);if(lat===""||lng===""||lat===undefined||lng===undefined||!Number.isFinite(a)||!Number.isFinite(b)||Math.abs(a)>90||Math.abs(b)>180||(a===0&&b===0))throw fail(400,"Ubicación inválida");return [b,a];};
@@ -56,29 +56,44 @@ router.get("/config",wrap(async(req,res)=>{const cat=await activeCategory();res.
 router.get("/",wrap(async(req,res)=>{
  const cat=await requiredCategory();
  const q=string(req.query.q,120),specific=string(req.query.institution,100);
- const institution=specific?institutions.find(i=>i.slug===specific):matchInstitution(q);
- if(specific&&!institution)throw fail(400,"Institución desconocida");
- const point=institution?[institution.lng,institution.lat]:coordinate(req.query.lat,req.query.lng);
- const student=req.query.student==="1";const sort=string(req.query.sort,30)||"recommended";
- if(!["recommended","nearest","rating","price"].includes(sort))throw fail(400,"Orden inválido");
- if(sort==="nearest"&&!point)throw fail(400,"Elegí una institución o activá tu ubicación");
+ const intent=parseLodgingQuery(q);
+ const explicit=specific?institutions.find(i=>i.slug===specific):null;
+ if(specific&&!explicit)throw fail(400,"Institución desconocida");
+ const {institution,point}=chooseReference(intent,explicit,coordinate(req.query.lat,req.query.lng));
+ const student=req.query.student==="1";let requestedSort=string(req.query.sort,30)||(point?"nearest":"recommended");
+ if(!["recommended","nearest","rating","price"].includes(requestedSort))throw fail(400,"Orden inválido");
+ if(requestedSort==="nearest"&&!point)requestedSort="recommended";
  const unit=string(req.query.unit,10);if(unit&&!["month","night"].includes(unit))throw fail(400,"Unidad inválida");
- if(sort==="price"&&!unit)throw fail(400,"Elegí precio por mes o noche para comparar");
- const match={...available(),subtype:{$in:cat.subcategories.map(x=>x.slug)}};
- if(req.query.type){if(!cat.subcategories.some(x=>x.slug===req.query.type))throw fail(400,"Tipo inválido");match.subtype=req.query.type;}
- if(q&&!matchInstitution(q)&&!["hospedaje","alquiler estudiantes","alquiler para estudiantes","alojamiento","alojamientos"].includes(fold(q))){
-  const term=fold(q);const subtype=cat.subcategories.find(x=>fold(x.name).includes(term)||term.includes(fold(x.name).split(" ")[0]));
-  match.$or=[{searchText:{$regex:escapeRegex(fold(q))}},...(subtype?[{subtype:subtype.slug}]:[])];
- }
+ if(requestedSort==="price"&&!unit)throw fail(400,"Elegí precio por mes o noche para comparar");
+ const allowedSlugs=cat.subcategories.map(x=>x.slug);
+ const baseMatch={...available(),subtype:{$in:allowedSlugs}};
+ const match={...baseMatch};
+ if(req.query.type){if(!allowedSlugs.includes(req.query.type))throw fail(400,"Tipo inválido");match.subtype=req.query.type;}
+ const clause=queryClause(intent,allowedSlugs);if(clause)Object.assign(match,clause);
  if(unit)match["price.unit"]=unit;
  if(req.query.maxPrice!==undefined&&req.query.maxPrice!==""){const max=Number(req.query.maxPrice);if(!unit||!Number.isFinite(max)||max<=0)throw fail(400,"Elegí unidad y un presupuesto válido");match["price.amount"]={$lte:max};}
- if(req.query.ids){const ids=string(req.query.ids,2400).split(",").filter(Boolean);if(ids.length>80)throw fail(400,"Demasiados favoritos");match._id={$in:ids.map(oid)};}
+ const favoritesOnly=Boolean(req.query.ids);
+ if(favoritesOnly){const ids=string(req.query.ids,2400).split(",").filter(Boolean);if(ids.length>80)throw fail(400,"Demasiados favoritos");match._id={$in:ids.map(oid)};}
  const limit=Math.max(1,int(req.query.limit,16,30)),page=int(req.query.page,0,100);
- const stages=point?[{$geoNear:{near:{type:"Point",coordinates:point},key:"location",distanceField:"distanceMeters",spherical:true,query:match}}]:[{$match:match}];
+ const minRating=req.query.minRating?Math.min(5,Math.max(1,Number(req.query.minRating)||1)):null;
  const studentRank={$set:{studentRank:{$add:[{$cond:["$isStudentFriendly",3,0]},{$cond:[{$in:["$subtype",["pensiones-estudiantiles","residencias-universitarias"]]},3,0]},{$cond:[{$eq:["$price.unit","month"]},2,0]},{$cond:["$flexible",1,0]}]}}};
- const ordering=sort==="nearest"?{distanceMeters:1}:sort==="price"?{"price.amount":1}:sort==="rating"?{rating:-1,reviewCount:-1}:{...(student?{studentRank:-1}:{}),addressVerified:-1,rating:-1,reviewCount:-1,...(point?{distanceMeters:1}:{})};
- const rows=await Lodging.aggregate([...stages,...publicStages,...ratings,...(req.query.minRating?[{$match:{rating:{$gte:Math.min(5,Math.max(1,Number(req.query.minRating)||1))}}}]:[]),studentRank,{$sort:{...ordering,_id:1}},{$skip:page*limit},{$limit:limit+1},project]).option({maxTimeMS:5000});
- res.json({items:rows.slice(0,limit),more:rows.length>limit,institution:institution||null});
+ const run=async(alternatives)=>{
+  const filter=alternatives?baseMatch:match;
+  // No maxDistance: faraway approved accommodations stay in the results.
+  const stages=searchStages(filter,point);
+  const sort=sortFor(requestedSort,point,alternatives);
+  const ordering=sort==="nearest"?{distanceMeters:1}:sort==="price"?{"price.amount":1}:sort==="rating"?{rating:-1,reviewCount:-1}:{...(student?{studentRank:-1}:{}),addressVerified:-1,rating:-1,reviewCount:-1};
+  const rows=await Lodging.aggregate([...stages,...publicStages,...ratings,...(!alternatives&&minRating?[{$match:{rating:{$gte:minRating}}}]:[]),studentRank,{$sort:{...ordering,_id:1}},{$skip:page*limit},{$limit:limit+1},project]).option({maxTimeMS:5000});
+  return {rows,sort};
+ };
+ const hasFilters=Boolean(clause||req.query.type||unit||minRating);
+ let alternatives=!favoritesOnly&&hasFilters&&req.query.alternatives==="1"&&page>0;
+ let result=await run(alternatives);
+ if(!alternatives&&canSuggest({favoritesOnly,hasFilters,page,rows:result.rows})){
+  alternatives=true;result=await run(true);
+ }
+ res.json({items:result.rows.slice(0,limit),more:result.rows.length>limit,institution,alternatives,sort:result.sort});
+
 }));
 // Private notifications in the existing bell, across devices.
 router.get("/notices",auth,wrap(async(req,res)=>{
