@@ -14,10 +14,10 @@ const evidence=new Schema({courier:{type:O,required:true},kind:String,mime:Strin
 evidence.index({courier:1,kind:1},{unique:true});evidence.index({expiresAt:1},{expireAfterSeconds:0});
 const job=new Schema({order:{type:O,required:true},activeOrder:{type:O,default:undefined},requester:{type:O,required:true},buyer:O,seller:O,business:O,businessName:String,
  state:{type:String,enum:['open','assigned','picked_up','delivered','cancelled'],default:'open'},pickup:{type:sealed,select:false},destination:{type:sealed,select:false},pickupPoint:point,destinationArea:String,size:String,packageDescription:String,
- distanceKm:Number,estimate:Number,offeredAmount:Number,agreedAmount:Number,expiresAt:Date,candidates:[O],courier:O,courierOwner:O,activeCourier:{type:O,default:undefined},assignedAt:Date,pickedUpAt:Date,deliveredAt:Date,
+ distanceKm:Number,durationMinutes:Number,quoteMethod:String,estimate:Number,offeredAmount:Number,agreedAmount:Number,expiresAt:Date,candidates:[O],courier:O,courierOwner:O,activeCourier:{type:O,default:undefined},assignedAt:Date,pickedUpAt:Date,deliveredAt:Date,
  counteroffers:[{courier:O,amount:Number,createdAt:Date}],termsVersion:String,acceptedAt:Date,review:{rating:Number,comment:String,createdAt:Date},report:{reason:String,createdAt:Date,status:String}
 },{timestamps:true});
-job.index({activeOrder:1},{unique:true,sparse:true});job.index({activeCourier:1},{unique:true,sparse:true});job.index({candidates:1,state:1,expiresAt:1});job.index({requester:1,createdAt:-1});job.index({courierOwner:1,createdAt:-1});job.index({courier:1,'review.rating':1});
-const config=new Schema({_id:String,base:Number,perKm:Number,small:Number,medium:Number,large:Number,enabled:{type:Boolean,default:false}},{timestamps:true});
+job.index({pickupPoint:'2dsphere',state:1,expiresAt:1});job.index({activeOrder:1},{unique:true,sparse:true});job.index({activeCourier:1},{unique:true,sparse:true});job.index({candidates:1,state:1,expiresAt:1});job.index({requester:1,createdAt:-1});job.index({courierOwner:1,createdAt:-1});job.index({courier:1,'review.rating':1});
+const config=new Schema({_id:String,base:Number,perKm:Number,perMinute:Number,small:Number,medium:Number,large:Number,enabled:{type:Boolean,default:false}},{timestamps:true});
 const payment=new Schema({courier:{type:O,required:true},reference:{type:String,required:true,unique:true},amount:Number,paidUntil:Date,admin:O},{timestamps:true});
 module.exports={Courier:m.model('CourierProfile',profile),Evidence:m.model('CourierEvidence',evidence),Job:m.model('CourierJob',job),Config:m.model('CourierConfig',config),Payment:m.model('CourierPayment',payment)};
