@@ -16,6 +16,13 @@ const schema=new mongoose.Schema({
  price:{type:price,default:null},
  isStudentFriendly:{type:Boolean,default:false},
  flexible:{type:Boolean,default:false},
+ verificationStatus:{type:String,enum:["draft","pending","approved","rejected"],default:"draft"},
+ reviewVersion:{type:String,default:()=>require("node:crypto").randomUUID()},
+ reviewSubmittedAt:Date, reviewedAt:Date, verifiedUntil:Date,
+ reviewer:{type:mongoose.Schema.Types.ObjectId,select:false},
+ reviewReference:{type:String,select:false,maxlength:500},
+ reviewHashes:{type:[String],select:false},
+ reviewNote:{type:String,maxlength:500},
  addressVerified:{type:Boolean,default:false},
  active:{type:Boolean,default:true},
  blocked:{type:Boolean,default:false},
@@ -25,3 +32,4 @@ schema.pre("validate",function(){this.searchText=fold([this.name,this.neighborho
 schema.index({location:"2dsphere"});
 schema.index({category:1,active:1,blocked:1,subtype:1});
 module.exports=mongoose.model("Lodging",schema);
+
