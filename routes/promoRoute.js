@@ -104,6 +104,8 @@ router.post('/admin/test/:action',auth,wrap(async(req,res)=>{
 }));
 router.get('/tick',wrap(async(req,res)=>{
  if(!process.env.CRON_SECRET||req.headers.authorization!=='Bearer '+process.env.CRON_SECRET)return res.sendStatus(401);
+ // Piggyback on the authenticated scheduled job; failures never block promotions.
+ require('../utils/courierPricing').kickPricing();
  await service.refresh();await service.refresh('test');await require('../utils/promoNotice').dispatch();res.json({ok:true});
 }));
 module.exports=router;

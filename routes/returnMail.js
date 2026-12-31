@@ -16,6 +16,8 @@ router.use((req,res,next)=>{res.set('Cache-Control','private, no-store');next();
 
 router.post('/run',async(req,res)=>{
   if (!await allowed(req.headers.authorization)) return res.sendStatus(403);
+  // Reuse the existing authenticated daily schedule; pricing runs independently.
+  require('../utils/courierPricing').kickPricing();
   const jobs=await Mail.find(eligible()).sort({lastActive:1}).limit(5).lean();
   const totals={accepted:0,failed:0,processed:jobs.length};
   await Promise.all(jobs.map(async row=>{
