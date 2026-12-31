@@ -197,6 +197,24 @@ exports.confirmDeletion = async (req, res) => {
     await require('../models/lodgingEvidenceModel').deleteMany({owner:userId});
     await require('../models/lodgingApplicationModel').deleteMany({$or:[{owner:userId},{applicant:userId}]});
     await require('../models/lodgingReviewModel').deleteMany({$or:[{lodging:{$in:lodgingIds}},{reviewer:userId}]});
+    // Cadetería: no se conservan fotos, domicilios ni documentos tras la baja.
+    // Una identidad bloqueada conserva únicamente los identificadores técnicos de prevención de fraude.
+    const {Courier,Evidence,Job,Payment}=require('../models/courierModels');
+    const courier=await Courier.findOne({owner:userId}).select('_id status').lean();
+    const deliveryParties=[{requester:userId},{buyer:userId},{seller:userId},{courierOwner:userId}];
+    await Job.updateMany({$or:deliveryParties,state:{$in:['open','assigned','picked_up']}},{$set:{state:'cancelled'},$unset:{activeOrder:1,activeCourier:1,pickup:1,destination:1,pickupPoint:1}});
+    await Job.updateMany({$or:deliveryParties},{$unset:{pickup:1,destination:1,pickupPoint:1}});
+    await Job.updateMany({requester:userId},{$unset:{requester:1,'review.comment':1,report:1,packageDescription:1}});
+    await Job.updateMany({buyer:userId},{$unset:{buyer:1}});
+    await Job.updateMany({seller:userId},{$unset:{seller:1}});
+    await Job.updateMany({courierOwner:userId},{$unset:{courierOwner:1}});
+    if(courier){
+      await Evidence.deleteMany({courier:courier._id});
+      await Payment.deleteMany({courier:courier._id});
+      await Job.updateMany({candidates:courier._id},{$pull:{candidates:courier._id,counteroffers:{courier:courier._id}}});
+      if(courier.status==='banned')await Courier.updateOne({_id:courier._id},{$set:{displayName:'Identidad bloqueada',available:false,shareIdentity:false},$unset:{identity:1,phone:1,vehicleDescription:1,position:1,lastSeen:1,paymentReference:1,paidUntil:1,approvedUntil:1}});
+      else await Courier.deleteOne({_id:courier._id});
+    }
     const business = await Business.findOne({ owner: userId });
     // Solo en la baja de cuenta confirmada. Cada pedido conserva su propia
     // referencia no vinculada a un usuario real para mantener el ticket ajeno.
