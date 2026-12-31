@@ -65,6 +65,8 @@ app.use(cors({
     }
   },
   credentials: true,
+  // Reuse successful preflight checks instead of invoking the function for every poll.
+  maxAge: 600,
 }));
 app.use(require('./trafficGuard').protect);
 app.use(express.json());
