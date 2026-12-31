@@ -31,6 +31,7 @@ const {
 
 // ===== RUTAS PÚBLICAS (no requieren autenticación) =====
 router.get("/featured",            getFeaturedProducts);
+router.get("/sitemap",async(req,res,next)=>{try{const v=require("../utils/categoryVisibility"),disabled=await v.inactiveValues(),P=require("../models/productoModel"),B=require("../models/businessModel");res.set("Cache-Control","no-store");res.json(await P.aggregate([{$match:{paused:{$ne:true},blocked:{$ne:true},underReview:{$ne:true},...v.productGuard(disabled)}},{$lookup:{from:B.collection.name,localField:"businessId",foreignField:"_id",pipeline:[{$match:v.and({blocked:{$ne:true},suspended:{$ne:true}},v.businessGuard(disabled))},{$project:{_id:1}}],as:"business"}},{$unwind:"$business"},{$sort:{_id:1}},{$limit:10000},{$project:{businessId:1,updatedAt:1}}]).option({maxTimeMS:5000}));}catch(e){next(e);}});
 router.get("/random",              getRandomProducts);
 router.get("/public-stats",        getPublicStats);
 router.get("/featured-businesses", getFeaturedBusinesses);

@@ -120,6 +120,11 @@ router.put("/search-dictionary/forbidden/:id", adminUpdateForbidden);
 router.delete("/search-dictionary/forbidden/:id", adminDeleteForbidden);
 router.post("/categories", adminCreateCategory);
 router.put("/categories/:id", adminUpdateCategory);
+router.get("/categories/:id/impact", require("../authController/categoryAdminController").impact);
+router.patch("/categories/:id/status", require("../authController/categoryAdminController").status);
+router.get("/lodging",require("../routes/lodgingRoute").adminList);
+router.patch("/lodging/:id",require("../routes/lodgingRoute").adminVerify);
+router.patch("/lodging/reviews/:id",require("../routes/lodgingRoute").adminReview);
 router.delete("/categories/:id", adminDeleteCategory);
 
 // ── USUARIOS ─────────────────────────────────────────────────────────────────

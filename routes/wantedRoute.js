@@ -65,7 +65,7 @@ async function options() {
     Category.find({active:true}).select('slug name').sort({order:1}).lean(),
     Service.distinct('trades',services)
   ]);
-  const list = cats.length ? cats : MARKET_CATEGORIES.map(slug=>({slug,name:slug}));
+  const list = cats;
   return [
     ...list.filter(c=>c.slug!=='supermercado').map(c=>({key:'b:'+c.slug,label:c.name})),
     {key:'b:supermercado',label:'Supermercado'},

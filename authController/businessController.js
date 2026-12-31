@@ -169,6 +169,7 @@ exports.upsertBusiness = async (req, res) => {
     if (req.body.categories) {
       try { categories = JSON.parse(req.body.categories); }
       catch { categories = Array.isArray(req.body.categories) ? req.body.categories : [req.body.categories]; }
+      await require("../utils/searchService").ensureCategories();
       const activeCategoryDocs = await Category.find({ active: true }).select("slug").lean();
       const validCategorySlugs = new Set([
         ...activeCategoryDocs.map((item) => item.slug),
@@ -257,12 +258,14 @@ exports.getBusinessById = async (req, res) => {
   console.log("🔍 [getBusinessById] Hit → id:", req.params.id);
   try {
     const business = await Business.findById(req.params.id);
-    if (!business) {
+    const disabled=await require("../utils/categoryVisibility").inactiveValues();
+    if (!business || !require("../utils/categoryVisibility").isVisible(business,disabled)) {
       console.log("ℹ️ [getBusinessById] No encontrado para id:", req.params.id);
       return res.status(404).json({ message: "Negocio no encontrado" });
     }
     console.log("✅ [getBusinessById] Encontrado →", business.name);
-    res.json(business);
+    res.set("Cache-Control","no-store");
+    res.json(require("../utils/categoryVisibility").cleanBusiness(business.toObject(),disabled));
   } catch (error) {
     if (error.name === "CastError") return res.status(400).json({ message: "ID inválido" });
     console.error("❌ [getBusinessById] Error:", error);
@@ -483,7 +486,10 @@ exports.getNearbyBusinesses = async (req, res) => {
       }
     }
 
-    const geoQuery = { blocked: { $ne: true } };
+    const visibility=require("../utils/categoryVisibility");
+    const disabled=await visibility.inactiveValues();
+    if(category&&categoryQueryValues(category).some(c=>disabled.includes(c)))return res.json([]);
+    const geoQuery = { blocked: { $ne: true },suspended:{$ne:true} };
 
     if (relatedCategories.length || relatedBusinessIds.length) {
       geoQuery.$or = [];
@@ -507,7 +513,7 @@ exports.getNearbyBusinesses = async (req, res) => {
           distanceField: "distanceMeters",
           maxDistance: radius,
           spherical: true,
-          query: geoQuery,
+          query: visibility.and(geoQuery,visibility.businessGuard(disabled)),
         },
       },
       { $limit: 60 },
@@ -531,7 +537,7 @@ exports.getNearbyBusinesses = async (req, res) => {
     ]);
 
     const result = businesses.map((business) => ({
-      ...business,
+      ...visibility.cleanBusiness(business,disabled),
       distanceLabel: business.distanceMeters < 1000
         ? Math.round(business.distanceMeters) + " m"
         : (business.distanceMeters / 1000).toFixed(1) + " km",

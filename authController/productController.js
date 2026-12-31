@@ -1,6 +1,7 @@
 // authController/productController.js  linea 723 <meta name="description" content="${escapeHtml(description)}" />
  
 const mongoose = require("mongoose");
+const visibility=require("../utils/categoryVisibility");
 const Product  = require("../models/productoModel");
 const Business = require("../models/businessModel");
 const Category = require("../models/categoryModel");
@@ -40,9 +41,12 @@ async function validateProductCategory(business, requestedCategory) {
     return { ok: false, message: "Seleccioná una categoría para el producto" };
   }
 
+  await require("../utils/searchService").ensureCategories();
+  if(!await Category.exists({slug:category,active:true})&&category!==SUPERMARKET_CATEGORY)return {ok:false,message:"La categoría del producto no está disponible"};
+  if(category==="hospedaje")return {ok:false,message:"Publicá el alojamiento desde Mis hospedajes, sin carrito."};
   const businessCategories = normalizedBusinessCategories(business);
   if (businessCategories.includes(SUPERMARKET_CATEGORY)) {
-    const activeCategory = isValidCategory(category) || await Category.exists({ slug: category, active: true });
+    const activeCategory = await Category.exists({ slug: category, active: true });
     return activeCategory
       ? { ok: true, category }
       : { ok: false, message: "La categoría del producto no está disponible" };
@@ -86,7 +90,7 @@ function calcularDistanciaKM(lat1, lon1, lat2, lon2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-const BIZ_SELECT = "name city logo blocked verified rating totalRatings followers phone location address featuredPaid featuredUntil cuotaSuscriptor";
+const BIZ_SELECT = "categories suspended name city logo blocked verified rating totalRatings followers phone location address featuredPaid featuredUntil cuotaSuscriptor";
 
 function mapBusiness(p) {
   const { businessId, ...rest } = p;
@@ -532,9 +536,8 @@ exports.getFeaturedProducts = async (req, res) => {
     const maxUserRadiusKM = userRadius ? parseInt(userRadius) / 1000 : null;
     const maxResults = catalogLimit(limit,40,MAX_ROTATING_LIMIT);
 
-    const categoryFilter = category
-      ? { category: { $in: categoryQueryValues(category) } }
-      : {};
+    const disabled=await visibility.inactiveValues();
+    const categoryFilter = {category:{...(category?{$in:categoryQueryValues(category)}:{}),$nin:disabled}};
 
     const featuredIndividual = await Product.find({
         paused: { $ne: true },
@@ -581,7 +584,7 @@ exports.getFeaturedProducts = async (req, res) => {
       ...featuredIndividual.map(p => ({ ...mapBusiness(p), _featuredSource: "product" })),
       ...featuredByBiz.map(p =>     ({ ...mapBusiness(p), _featuredSource: "business" })),
     ]
-      .filter(p => !p.business?.blocked)
+      .filter(p => !p.business?.blocked && !p.business?.suspended && visibility.isVisible(p.business,disabled))
       .map(p => normalizeFlashOffer({
         ...p,
         _outOfRange: hasUserLocation && !estaEnRango({ p, userLat, userLng, hasUserLocation, maxUserRadiusKM }),
@@ -620,7 +623,7 @@ exports.getFeaturedProducts = async (req, res) => {
       const organicMapped = organicRaw
         .map(mapBusiness)
         .filter(p => {
-          if (p.business?.blocked) return false;
+          if (p.business?.blocked || p.business?.suspended || !visibility.isVisible(p.business,disabled)) return false;
           const bizId = p.business?._id?.toString();
           if (bizId && followedIds.has(bizId)) return true;
           return estaEnRango({ p, userLat, userLng, hasUserLocation, maxUserRadiusKM });
@@ -672,7 +675,8 @@ exports.getPublicProducts = async (req, res) => {
     const maxResults    = catalogLimit(limit,100);
     const query         = buildOrganicQuery(parsedExclude, category, search, businessId);
 
-    const raw      = await Product.find(query).limit(maxResults * 3).select(PUBLIC_PRODUCT_SELECT).populate("businessId", BIZ_SELECT).lean();
+    const disabled=await visibility.inactiveValues();
+    const raw      = await Product.find(visibility.and(query,visibility.productGuard(disabled))).limit(maxResults * 3).select(PUBLIC_PRODUCT_SELECT).populate("businessId", BIZ_SELECT).lean();
     const products = raw.map(mapBusiness);
 
     const userLat = lat ? parseFloat(lat) : null;
@@ -690,7 +694,7 @@ exports.getPublicProducts = async (req, res) => {
     }
 
     const filtered = products.filter(p => {
-      if (p.business?.blocked) return false;
+      if (p.business?.blocked || p.business?.suspended || !visibility.isVisible(p.business,disabled)) return false;
       const bizId = p.business?._id?.toString();
       if (bizId && followedIds.has(bizId)) return true;
       return estaEnRango({ p, userLat, userLng, hasUserLocation, maxUserRadiusKM });
@@ -717,7 +721,8 @@ exports.getRandomProducts = async (req, res) => {
     const parsedExclude = excludeIds ? JSON.parse(excludeIds) : [];
     const matchQuery    = buildOrganicQuery(parsedExclude, category, search);
 
-    const raw       = await Product.aggregate([{ $match: matchQuery }, { $sample: { size: limit * 3 } }, { $project: PUBLIC_PRODUCT_PROJECT }]);
+    const disabled=await visibility.inactiveValues();
+    const raw       = await Product.aggregate([{ $match: visibility.and(matchQuery,visibility.productGuard(disabled)) }, { $sample: { size: limit * 3 } }, { $project: PUBLIC_PRODUCT_PROJECT }]);
     const populated = await Product.populate(raw, { path: "businessId", select: BIZ_SELECT });
     const products  = populated.map(mapBusiness);
 
@@ -736,7 +741,7 @@ exports.getRandomProducts = async (req, res) => {
     }
 
     const filtered = products.filter(p => {
-      if (p.business?.blocked) return false;
+      if (p.business?.blocked || p.business?.suspended || !visibility.isVisible(p.business,disabled)) return false;
       const bizId = p.business?._id?.toString();
       if (bizId && followedIds.has(bizId)) return true;
       return estaEnRango({ p, userLat, userLng, hasUserLocation, maxUserRadiusKM });
@@ -758,13 +763,14 @@ exports.getRandomProducts = async (req, res) => {
 exports.getFeaturedBusinesses = async (req, res) => {
   try {
     const now = new Date();
+    const disabled=await visibility.inactiveValues();
     const featured = await Featured.find({ active: true, paid: true, endDate: { $gte: now } })
       .populate({
         path: "business",
-        select: "name city logo verified rating totalRatings followers description totalProducts location address blocked featuredPaid featuredUntil cuotaSuscriptor",
+        select: "categories suspended name city logo verified rating totalRatings followers description totalProducts location address blocked featuredPaid featuredUntil cuotaSuscriptor",
       })
       .lean();
-    res.json(featured.filter(f => f.business && !f.business.blocked));
+    res.json(featured.filter(f => f.business && !f.business.blocked && !f.business.suspended && visibility.isVisible(f.business,disabled)));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -819,15 +825,16 @@ exports.getProductShareCard = async (req, res) => {
       return res.redirect(302, FRONTEND_URL);
     }
 
-    const product = await Product.findOne({_id:id,paused:{$ne:true}})
-      .populate("businessId", "name city logo verified")
+    const disabled=await visibility.inactiveValues();
+    const product = await Product.findOne(visibility.and({_id:id,paused:{$ne:true}},visibility.productGuard(disabled)))
+      .populate("businessId", "name city logo verified categories blocked suspended")
       .lean();
 
     if (!product) {
       console.warn(`[getProductShareCard] producto no encontrado: ${id}`);
       return res.redirect(302, FRONTEND_URL);
     }
-    if (product.blocked) {
+    if (product.blocked || product.businessId?.blocked || product.businessId?.suspended || !visibility.isVisible(product.businessId,disabled)) {
       console.warn(`[getProductShareCard] producto bloqueado: ${id}`);
       return res.redirect(302, FRONTEND_URL);
     }
