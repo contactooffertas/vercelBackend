@@ -3,6 +3,7 @@ const EMAIL = "gjoaquinreynoso@gmail.com";
 const OFFICIAL_NAME = "Rosario Market - Oficial";
 const OFFICIAL_LOGO = "https://www.rosariomarket.com.ar/assets/navbarbolsa.png";
 const OFFICIAL_BRANDING = Object.freeze({name:OFFICIAL_NAME,logo:OFFICIAL_LOGO});
+const OFFICIAL_VIRTUAL = Object.freeze({city:"Rosario",address:"",location:null,virtualStore:true});
 const RESERVED_NAME_MESSAGE = "Este nombre está reservado exclusivamente para la cuenta oficial de Rosario Market.";
 // Quita acentos, símbolos, espacios invisibles y variantes tipográficas comunes.
 // No se usa el nombre como prueba de identidad: la cuenta se comprueba en MongoDB.
@@ -28,17 +29,24 @@ async function isAdminCommerceId(id) {
   if (!id) return false;
   return Boolean(await require("../models/userModel").exists({ ...accountFilter, _id: id }));
 }
+async function ensureVirtualBusiness(account,business) {
+  if (!business || !account || String(business.owner)!==String(account._id)) return;
+  if (business.virtualStore === true && business.city === "Rosario" && business.address === "" && business.location === null &&
+      business.name === OFFICIAL_NAME && business.logo === OFFICIAL_LOGO) return;
+  // Remove inherited coordinates only from this institutional store and its catalog.
+  await require("../models/productoModel").updateMany({businessId:business._id},{$set:{location:null,deliveryRadius:0}});
+  await require("../models/businessModel").updateOne({_id:business._id,owner:account._id},{$set:{...OFFICIAL_BRANDING,...OFFICIAL_VIRTUAL}});
+}
+const officialSelection="_id owner name logo city address location virtualStore blocked suspended";
 async function getOfficialBusiness() {
   const account = await require("../models/userModel").findOne(accountFilter).select("_id").lean();
   if (!account) return null;
-  const business = await require("../models/businessModel").findOne({owner:account._id}).sort({_id:1}).select("_id owner name logo blocked suspended").lean();
-  return business && !business.blocked && !business.suspended ? {...business,...OFFICIAL_BRANDING} : null;
+  const business = await require("../models/businessModel").findOne({owner:account._id}).sort({_id:1}).select(officialSelection).lean();
+  await ensureVirtualBusiness(account,business);
+  return business && !business.blocked && !business.suspended ? {...business,...OFFICIAL_BRANDING,...OFFICIAL_VIRTUAL} : null;
 }
 async function ensureOfficialBusinessName() {
-  const account = await require("../models/userModel").findOne(accountFilter).select("_id").lean();
-  if (!account) return;
-  const Business = require("../models/businessModel");
-  const existing = await Business.findOne({owner:account._id}).sort({_id:1}).select("_id name logo").lean();
-  if (existing && (existing.name !== OFFICIAL_NAME || existing.logo !== OFFICIAL_LOGO)) await Business.updateOne({_id:existing._id,owner:account._id},{$set:OFFICIAL_BRANDING});
+  await getOfficialBusiness();
 }
-module.exports = { ensureOfficialBusinessName, accountFilter, isAdminCommerceAccount, isAdminCommerceId, OFFICIAL_NAME, OFFICIAL_LOGO, OFFICIAL_BRANDING, RESERVED_NAME_MESSAGE, isReservedBusinessName, resolveBusinessName, getOfficialBusiness };
+module.exports = { ensureOfficialBusinessName, accountFilter, isAdminCommerceAccount, isAdminCommerceId, OFFICIAL_NAME, OFFICIAL_LOGO, OFFICIAL_BRANDING, OFFICIAL_VIRTUAL, RESERVED_NAME_MESSAGE, isReservedBusinessName, resolveBusinessName, getOfficialBusiness };
+
