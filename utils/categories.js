@@ -13,6 +13,7 @@ const MARKET_CATEGORIES = [
   'libros',
   'mascotas',
   'lavanderia',
+  'hospedaje',
 ];
 
 const LEGACY_CATEGORY_ALIASES = {
@@ -75,6 +76,7 @@ function categoryQueryValues(value) {
     juguetes: ['Juguetes', 'juguetes'],
     libros: ['Libros', 'libros'],
     mascotas: ['Mascotas', 'mascotas'],
+    hospedaje: ['Hospedaje', 'hospedaje'],
     lavanderia: ['Lavandería', 'Lavanderia', 'lavandería', 'lavanderia', 'Tintorería', 'Tintoreria', 'tintoreria'],
   };
 

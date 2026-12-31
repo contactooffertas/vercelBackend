@@ -125,6 +125,7 @@ app.use(['/api/products','/api/cart','/api/orders','/api/search','/api/business'
     next();
   } catch(err){res.status(503).json({message:'Actualizando promociones. Volvé a intentar.'});}
 });
+app.use('/api/lodging', async(req,res,next)=>{try{await connectDB();next();}catch{res.status(503).json({message:'Hospedaje temporalmente no disponible.'});}}, require('./routes/lodgingRoute'));
 app.use('/api/business',        hidePublicRatings, busiRoutes);
 app.use('/api/promo', require('./routes/promoRoute'));
 app.use('/api/products',        hidePublicRatings, productRoutes);

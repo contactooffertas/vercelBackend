@@ -108,15 +108,13 @@ function selectSearchRadius(products, lat, lng, requestedRadius) {
   return { products: located, requestedRadius, effectiveRadius: 0, expanded: true };
 }
 
-const publicCategoryRead=sharedRead(async()=>{
-  await ensureCategories();
-  return Category.find({active:true}).sort({order:1,name:1}).lean();
-});
+
 exports.publicCategories = async (req, res) => {
   try {
-    const categories=await publicCategoryRead.get();
-    publicMetadataHeaders(req,res);
-    res.json({categories});
+    await ensureCategories();
+    const categories=await Category.find({active:true}).sort({order:1,name:1}).lean();
+    res.set('Cache-Control','no-store');
+    res.json({categories:categories.map(c=>({...c,isActive:c.active}))});
   } catch (error) {
     res.status(500).json({ message: "No se pudieron cargar las categorías" });
   }
@@ -267,7 +265,7 @@ exports.adminGetDictionary = async (_req, res) => {
       SearchKeyword.find().sort({ category: 1, keyword: 1 }).lean(),
       ForbiddenTerm.find().sort({ term: 1 }).lean(),
     ]);
-    res.json({ categories, keywords, forbidden });
+    res.json({ categories:categories.map(c=>({...c,isActive:c.active})), keywords, forbidden });
   } catch (error) {
     res.status(500).json({ message: "Error cargando diccionario" });
   }
@@ -355,11 +353,10 @@ exports.adminCreateCategory = async (req, res) => {
     const iconName = String(req.body.iconName || "Tag").trim();
     if (!name || !slug) return res.status(400).json({ message: "Nombre de categoría requerido" });
 
-    const category = await Category.findOneAndUpdate(
-      { slug },
-      { $set: { name, slug, iconName, active: true, order: Number(req.body.order || 0) } },
-      { upsert: true, new: true }
-    );
+    if(!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)||name.length>100)return res.status(400).json({message:'Nombre o slug inválido'});
+    if(await Category.exists({slug}))return res.status(409).json({message:'La categoría ya existe; editala o reactivala.'});
+    const subcategories=req.body.subcategories===undefined?[]:require('./categoryAdminController').parseSubcategories(req.body.subcategories);
+    const category=await Category.create({name,slug,iconName,active:true,order:Number(req.body.order||0),subcategories});
 
     const seedWords = Array.isArray(req.body.keywords) ? req.body.keywords : seedForCategory(slug);
     for (const word of seedWords.slice(0,100)) {
@@ -371,47 +368,11 @@ exports.adminCreateCategory = async (req, res) => {
         { upsert: true }
       ).catch(()=>{});
     }
-    publicCategoryRead.invalidate();
     res.json(category);
   } catch (error) {
     res.status(500).json({ message: "Error creando categoría" });
   }
 };
 
-exports.adminUpdateCategory = async (req, res) => {
-  try {
-    const category = await Category.findById(req.params.id);
-    if (!category) return res.status(404).json({ message: "Categoría no encontrada" });
-    const oldSlug = category.slug;
-    const newSlug = slugify(req.body.slug || category.slug);
-    category.name = String(req.body.name || category.name).trim();
-    category.slug = newSlug;
-    category.iconName = String(req.body.iconName || category.iconName || "Tag").trim();
-    category.active = req.body.active !== false;
-    if (req.body.order !== undefined) category.order = Number(req.body.order);
-    await category.save();
-    publicCategoryRead.invalidate();
-
-    if (oldSlug !== newSlug) {
-      await SearchKeyword.updateMany({ category: oldSlug }, { $set: { category: newSlug } });
-      await Product.updateMany({ category: oldSlug }, { $set: { category: newSlug } });
-      await Business.updateMany({ categories: oldSlug }, { $set: { "categories.$[elem]": newSlug } }, { arrayFilters: [{ elem: oldSlug }] }).catch(()=>{});
-    }
-    res.json(category);
-  } catch (error) {
-    res.status(500).json({ message: "Error actualizando categoría" });
-  }
-};
-
-exports.adminDeleteCategory = async (req, res) => {
-  try {
-    const category = await Category.findById(req.params.id);
-    if (!category) return res.status(404).json({ message: "Categoría no encontrada" });
-    category.active = false;
-    await category.save();
-    publicCategoryRead.invalidate();
-    res.json({ ok: true });
-  } catch (error) {
-    res.status(500).json({ message: "Error desactivando categoría" });
-  }
-};
+exports.adminUpdateCategory = require('./categoryAdminController').update;
+exports.adminDeleteCategory = (_req,res)=>res.status(409).json({message:'Revisá el impacto y confirmá la desactivación desde el panel.'});

@@ -9,9 +9,11 @@ const DEFAULT_CATEGORIES = [
   ["Automotriz","automotriz","Car"],["Juguetes","juguetes","Gift"],
   ["Libros","libros","BookOpen"],["Mascotas","mascotas","PawPrint"],
   ["Lavandería","lavanderia","WashingMachine"],
+  ["Hospedaje","hospedaje","BedDouble"],
 ];
 
 const CATEGORY_ROOTS = {
+  hospedaje:["hospedaje","hotel","apart","pension estudiantil","pension","residencia universitaria","alquiler estudiantes","habitacion en alquiler","alquiler temporario"],
   "electronica": ["electronica","televisor","tv","audio","auriculares","parlante","cargador","camara","radio","equipo de sonido","microfono","proyector","control remoto"],
   "tecnologia": ["tecnologia","celular","telefono","smartphone","notebook","laptop","computadora","pc","monitor","tablet","teclado","mouse","impresora","router","wifi","hardware","software","ssd","disco","memoria ram","procesador","placa de video","consola","joystick"],
   "ropa-moda": [
@@ -93,7 +95,7 @@ const categorySeed = require("./sharedPublicRead").sharedRead(async () => {
     if(existing.has(slug))return;
     try {
       await Category.updateOne({slug},
-        {$setOnInsert:{name,slug,iconName,order:i,active:true}},{upsert:true});
+        {$setOnInsert:{name,slug,iconName,order:i,active:true,...(slug==="hospedaje"?{subcategories:require("./lodgingInstitutions").subcategories}:{})}},{upsert:true});
     } catch (error) {
       // Another instance can insert the same default between distinct and upsert.
       if(error?.code!==11000)throw error;
@@ -260,7 +262,8 @@ async function learnFromProduct({ name, description, category }) {
 }
 async function getSuggestions(query, limit = 8) {
   const normalized = normalizeText(query);
-  const local = staticSuggestions(normalized, limit);
+  const inactive=await require("./categoryVisibility").inactiveValues();
+  const local = staticSuggestions(normalized, limit).filter(item=>!inactive.includes(item.category));
 
   // Para autocompletado no bloqueamos esperando la siembra. La iniciamos una vez
   // y consultamos Mongo solo para complementar aprendizaje/admin.
@@ -271,6 +274,7 @@ async function getSuggestions(query, limit = 8) {
   const escaped = escapeRegex(normalized);
   const learned = await SearchKeyword.find({
     active: true,
+    category:{$nin:inactive},
     $or: [
       { normalized: { $regex: "^" + escaped, $options: "i" } },
       { normalized: { $regex: escaped, $options: "i" } },
@@ -293,7 +297,9 @@ async function getSuggestions(query, limit = 8) {
 }
 
 async function resolveIntent(query) {
+  const inactive=await require("./categoryVisibility").inactiveValues();
   const fast = staticIntent(query);
+  fast.categories=fast.categories.filter(c=>!inactive.includes(c));
   if (!fast.normalized) return fast;
 
   // La relación semántica principal sale del diccionario en memoria.
@@ -310,6 +316,7 @@ async function resolveIntent(query) {
   const tokenPattern = tokens.map(escapeRegex).join("|");
   const matches = tokens.length ? await SearchKeyword.find({
     active: true,
+    category:{$nin:inactive},
     $or: [
       { normalized: { $in: tokens } },
       { normalized: { $regex: tokenPattern, $options: "i" } },

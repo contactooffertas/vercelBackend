@@ -18,8 +18,9 @@ router.get('/public',wrap(async(req,res)=>{
   if(!c||c.test||c.pausedAt||!['COUNTDOWN_24H','LIVE'].includes(c.status))return res.json(null);
   let entries=[];
   if(c.status==='LIVE'){
-    const products=await Product.find({_id:{$in:c.entries.map(e=>e.product)},promoLive:c.type,blocked:{$ne:true},paused:{$ne:true}}).select('stock name image businessId').lean();
-    const b=await Business.find({_id:{$in:products.map(p=>p.businessId)},blocked:{$ne:true},suspended:{$ne:true}}).select('_id').lean();
+    const v=require('../utils/categoryVisibility');const disabled=await v.inactiveValues();
+    const products=await Product.find({_id:{$in:c.entries.map(e=>e.product)},promoLive:c.type,blocked:{$ne:true},paused:{$ne:true},...v.productGuard(disabled)}).select('stock name image businessId').lean();
+    const b=await Business.find(v.and({_id:{$in:products.map(p=>p.businessId)},blocked:{$ne:true},suspended:{$ne:true}},v.businessGuard(disabled))).select('_id').lean();
     const allowed=new Set(b.map(x=>String(x._id)));
     const byProduct=new Map(products.map(p=>[String(p._id),p]));
     entries=c.entries.flatMap(e=>{const p=byProduct.get(String(e.product));return p&&allowed.has(String(p.businessId))?[{product:e.product,business:e.business,name:p.name,image:p.image,reference:e.reference,discount:e.discount,promoPrice:e.promoPrice,soldOut:p.stock<=0}]:[];});

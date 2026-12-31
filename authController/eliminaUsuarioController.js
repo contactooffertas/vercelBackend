@@ -191,6 +191,12 @@ exports.confirmDeletion = async (req, res) => {
 
     // ── 1. Eliminar negocio y sus productos ────────────────────────────────
     await require('../routes/videos').purge(userId);
+    const Lodging=require('../models/lodgingModel');
+    const lodgingIds=await Lodging.find({owner:userId}).distinct('_id');
+    await Lodging.deleteMany({owner:userId});
+    await require('../models/lodgingEvidenceModel').deleteMany({owner:userId});
+    await require('../models/lodgingApplicationModel').deleteMany({$or:[{owner:userId},{applicant:userId}]});
+    await require('../models/lodgingReviewModel').deleteMany({$or:[{lodging:{$in:lodgingIds}},{reviewer:userId}]});
     const business = await Business.findOne({ owner: userId });
     // Solo en la baja de cuenta confirmada. Cada pedido conserva su propia
     // referencia no vinculada a un usuario real para mantener el ticket ajeno.
@@ -355,3 +361,4 @@ exports.getDeletionLog = async (req, res) => {
     res.status(500).json({ message: "Error al obtener logs" });
   }
 };
+

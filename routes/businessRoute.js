@@ -29,6 +29,7 @@ const verifyToken = require("../middleware/authMiddleware");
 // Rutas estáticas primero
 router.get("/geocode", geocodePredictive);
 router.get("/nearby", getNearbyBusinesses);
+router.get("/sitemap",async(req,res,next)=>{try{const v=require("../utils/categoryVisibility"),disabled=await v.inactiveValues();res.set("Cache-Control","no-store");res.json(await require("../models/businessModel").find(v.and({blocked:{$ne:true},suspended:{$ne:true}},v.businessGuard(disabled))).select("_id updatedAt").sort({_id:1}).limit(10000).lean());}catch(e){next(e);}});
 router.post("/", verifyToken, upload.single("logo"), upsertBusiness);
 router.get("/my-business", verifyToken, getMyBusiness);
 router.get("/admin-capability", verifyToken, getAdminCommerceCapability);
