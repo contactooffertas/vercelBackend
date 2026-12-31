@@ -229,7 +229,8 @@ async function optedRecipients(ids) {
   return ids.filter(id=>!skip.has(id));
 }
 async function notifyUsers(userIds, data) {
-  const ids = await optedRecipients([...new Set((userIds || []).map(String).filter(Boolean))]);
+  const recipients=[...new Set((userIds || []).map(String).filter(Boolean))];
+  const ids = data.transactional===true ? recipients : await optedRecipients(recipients);
   if (!ids.length) return { webDelivered: 0, fcmDelivered: 0, totalDelivered: 0 };
   const subs = await PushSub.find({ user: { $in: ids } }).lean();
   const payload = JSON.stringify({
@@ -316,4 +317,5 @@ async function notifyUsers(userIds, data) {
 }
 
 module.exports = { router, notifyBusinessFollowers, notifyUsers };
+
 

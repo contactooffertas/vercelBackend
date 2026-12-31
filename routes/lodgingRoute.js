@@ -17,6 +17,7 @@ const coordinate=(lat,lng)=>{if(lat===undefined&&lng===undefined)return null;con
 const {randomUUID,createHash}=require('node:crypto');
 const Evidence=require('../models/lodgingEvidenceModel'),Application=require('../models/lodgingApplicationModel');
 const V=require('../utils/lodgingVerification');
+const Notice=require('../models/notificationModel'), lodgingNotices=require('../utils/lodgingNotices');
 const {isAdminCommerceId}=require('../utils/adminCommerce');
 const {take}=require('../trafficGuard');
 const upload=require('multer')({storage:require('multer').memoryStorage(),limits:{fileSize:V.maxBytes,files:1,fields:0,parts:2}}).single('proof');
@@ -77,6 +78,16 @@ router.get("/",wrap(async(req,res)=>{
  const rows=await Lodging.aggregate([...stages,...publicStages,...ratings,...(req.query.minRating?[{$match:{rating:{$gte:Math.min(5,Math.max(1,Number(req.query.minRating)||1))}}}]:[]),studentRank,{$sort:{...ordering,_id:1}},{$skip:page*limit},{$limit:limit+1},project]).option({maxTimeMS:5000});
  res.json({items:rows.slice(0,limit),more:rows.length>limit,institution:institution||null});
 }));
+// Private notifications in the existing bell, across devices.
+router.get("/notices",auth,wrap(async(req,res)=>{
+ const user=oid(req.user.id);
+ const rows=await Notice.find({userId:user,read:false,"meta.lodgingEvent":{$in:["submitted","approved"]}}).select("title message meta.url").sort({createdAt:-1}).limit(20).lean();
+ res.json(rows.map(n=>({id:String(n._id),title:n.title,body:n.message,url:n.meta.url,kind:"lodging"})));
+}));
+router.patch("/notices/:id/read",auth,wrap(async(req,res)=>{
+ await Notice.updateOne({_id:oid(req.params.id),userId:oid(req.user.id),"meta.lodgingEvent":{$in:["submitted","approved"]}},{$set:{read:true}});
+ res.json({ok:true});
+}));
 router.get("/mine",auth,wrap(async(req,res)=>{
  const businesses=await Business.find({owner:oid(req.user.id),blocked:{$ne:true},suspended:{$ne:true}}).select("name address location logo categories").lean();
  const items=await Lodging.find({owner:oid(req.user.id)}).select("-searchText").sort({updatedAt:-1}).limit(100).lean();
@@ -128,11 +139,13 @@ router.post('/mine/:id/submit',auth,wrap(async(req,res)=>{
  if(req.body?.accepted!==true)throw fail(400,'Aceptá las condiciones de inscripción.');
  const cat=await requiredCategory();
  const doc=await Lodging.findOne({_id:oid(req.params.id),owner,blocked:false}).lean();
+ if(doc?.verificationStatus==='pending'){await lodgingNotices.enqueue(doc,'submitted');return res.json({ok:true});}
  if(!doc||!cat.subcategories.some(s=>s.slug===doc.subtype)||!V.canSubmit(doc.verificationStatus,await proofsFor(doc)))throw fail(409,'Adjuntá los tres documentos y las tres fotos diferentes requeridas.');
  if(!V.exactAddress(doc.street,doc.streetNumber,doc.locality))throw fail(409,'Completá la dirección exacta antes de enviar.');
  if(!await ownerAllowed(doc,owner))throw fail(403,'Cuenta o negocio no disponible.');
  const result=await Lodging.updateOne({_id:doc._id,reviewVersion:doc.reviewVersion,verificationStatus:{$in:['draft','rejected']},blocked:false},{$set:{verificationStatus:'pending',reviewSubmittedAt:new Date(),addressVerified:false,photosVerified:false,verifiedUntil:null,reviewNote:null}});
  if(!result.modifiedCount)throw fail(409,'La ficha cambió; recargá.');
+ await lodgingNotices.enqueue(doc,'submitted');
  res.json({ok:true});
 }));
 
@@ -209,7 +222,10 @@ module.exports.adminList=wrap(async(req,res)=>{
  await checkAdmin(req);
  const [items,reviews]=await Promise.all([Lodging.find().select("name address location addressVerified photosVerified active blocked category verificationStatus reviewVersion reviewSubmittedAt reviewedAt verifiedUntil reviewNote").sort({reviewSubmittedAt:-1,updatedAt:-1}).limit(100).lean(),Review.find({status:"pending"}).select("rating comment lodging updatedAt").populate("lodging","name").sort({createdAt:1}).limit(100).lean()]);
  const evidence=items.length?await Evidence.find({lodging:{$in:items.map(i=>i._id)},expiresAt:{$gt:new Date()}}).select('lodging revision kind expiresAt').lean():[];
- res.json({items:items.map(i=>({...i,proofs:evidence.filter(e=>String(e.lodging)===String(i._id)&&e.revision===i.reviewVersion)})),reviews});
+ const approved=items.filter(i=>i.verificationStatus==="approved");
+ const mailNotices=approved.length?await Notice.find({_id:{$in:approved.map(i=>lodgingNotices.eventId(i,"approved"))}}).select("meta.emailState").lean():[];
+ const emailById=new Map(mailNotices.map(n=>[String(n._id),n.meta.emailState]));
+ res.json({items:items.map(i=>({...i,approvalEmail:i.verificationStatus==="approved"?(emailById.get(lodgingNotices.eventId(i,"approved"))||"pending"):undefined,proofs:evidence.filter(e=>String(e.lodging)===String(i._id)&&e.revision===i.reviewVersion)})),reviews});
 });
 module.exports.adminEvidence=wrap(async(req,res)=>{
  await checkAdmin(req);const e=await Evidence.findOne({_id:oid(req.params.id),expiresAt:{$gt:new Date()}}).select('+data +iv +tag');
@@ -223,6 +239,11 @@ module.exports.adminVerify=wrap(async(req,res)=>{
  if(!doc)throw fail(404,'Ficha no encontrada.');
  const filter={_id:id,reviewVersion:doc.reviewVersion,verificationStatus:doc.verificationStatus};
  let updates;
+ if(body.action==="retry-notice"){
+  if(doc.verificationStatus!=="approved"||doc.blocked||body.revision!==doc.reviewVersion||String(doc.owner)===String(req.user.id))throw fail(409,"La ficha no tiene una aprobación vigente.");
+  rate(req.user.id,"retry-notice",8);
+  await lodgingNotices.enqueue(doc,"approved");return res.json({ok:true});
+ }
  if(body.action==='approve'){
   if(String(doc.owner)===String(req.user.id))throw fail(403,'La cuenta revisora no puede aprobar su propia ficha.');
   if(doc.blocked||doc.verificationStatus!=='pending'||body.revision!==doc.reviewVersion||!V.approvalValid(body))throw fail(409,'Revisá documentos, fotos, referencia y vencimiento (máximo 180 días).');
@@ -239,6 +260,7 @@ module.exports.adminVerify=wrap(async(req,res)=>{
  else throw fail(400,'Acción inválida.');
  filter.blocked=doc.blocked;
  if(!(await Lodging.updateOne(filter,{$set:updates})).modifiedCount)throw fail(409,'Ficha modificada o sin cambios.');
+ if(body.action==='approve')await lodgingNotices.enqueue({...doc,...updates},'approved');
  res.json({ok:true});
 });
 module.exports.adminReview=wrap(async(req,res)=>{
