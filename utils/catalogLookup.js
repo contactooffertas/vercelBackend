@@ -18,7 +18,7 @@ async function lookup(q, suggest=false) {
         .select('displayName trades headline').limit(cap).lean().maxTimeMS(1600),
       Product.find({paused:{$ne:true},blocked:{$ne:true},underReview:{$ne:true},stock:{$gt:0},
         ...filter(query,['name','category','description'],fuzzy)})
-        .select('-adminNote -reviewNote -blockedReason')
+        .select('-adminNote -reviewNote -blockedReason -priceHistory')
         .limit(cap).populate('businessId',shopFields).lean().maxTimeMS(1600)
     ]);
     const ranked=(list,fields)=>list.map(item=>({...item,relevance:rank(query,fields(item),fuzzy,suggest)}))
@@ -35,7 +35,7 @@ async function lookup(q, suggest=false) {
       });
       if(clauses.length){
         const extra=await Product.find({paused:{$ne:true},blocked:{$ne:true},underReview:{$ne:true},stock:{$gt:0},$or:clauses})
-          .select('-adminNote -reviewNote -blockedReason').limit(100)
+          .select('-adminNote -reviewNote -blockedReason -priceHistory').limit(100)
           .populate('businessId',shopFields).lean().maxTimeMS(1200);
         const seen=new Set(items.map(p=>String(p._id)));
         items.push(...extra.filter(p=>!seen.has(String(p._id))));

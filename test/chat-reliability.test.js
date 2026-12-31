@@ -11,6 +11,7 @@ function controller(stubs) {
 }
 function response(){return {statusCode:200,status(n){this.statusCode=n;return this},json(v){this.body=v;return this},sendStatus(n){this.statusCode=n;return this}}}
 const simple = {'../config/cloudinary':{},'../utils/contentPolicy':{},'../utils/adminCommerce':{getOfficialBusiness:async()=>null}};
+class TestObjectId{constructor(value){this.value=value}toString(){return this.value}static isValid(){return true}}
 test('latest page is newest messages in chronological order',async()=>{
   const all=Array.from({length:75},(_,i)=>({_id:i,createdAt:i}));
   const query={populate(){return this},sort(order){assert.equal(order.createdAt,-1);return this},skip(n){this.offset=n;return this},limit(n){return Promise.resolve(all.slice().reverse().slice(this.offset,this.offset+n))}};
@@ -38,7 +39,7 @@ test('chat presence hidden for blocked users and not embedded in participants',a
   const me={_id:'me',name:'A',chatLastSeenAt:new Date()},other={_id:'other',name:'B',chatLastSeenAt:new Date()};
   const conv={_id:'conv',participants:[me,other],blockedUsers:['me']};
   const q={populate(){return this},sort(){return Promise.resolve([conv])}};
-  const c=controller({...simple,'../models/chatModel':{Conversation:{find:()=>q},Message:{countDocuments:async()=>0}}});
+  const c=controller({...simple,mongoose:{Types:{ObjectId:TestObjectId}},'../models/chatModel':{Conversation:{find:()=>q},Message:{aggregate:async()=>[]}}});
   const res=response();await c.getConversations({user:{id:'me'}},res);
   assert.equal(res.body[0].lastSeenAt,null);assert.equal(res.body[0].other.chatLastSeenAt,undefined);
 });
@@ -160,7 +161,7 @@ test('history and unread previews respect the newest per-user cutoff, not the ot
   let filter,unreadFilter;
   const messages={populate(){return this},sort(){return this},skip(){return this},limit(){return Promise.resolve([])}};
   const conversations={populate(){return this},sort(){return Promise.resolve([conv])}};
-  const c=controller({...simple,mongoose:{Types:{ObjectId:{isValid:()=>true}}},'../models/chatModel':{Conversation:{findOne:async()=>conv,find:()=>conversations},Message:{find:q=>{filter=q;return messages},countDocuments:async q=>{unreadFilter=q;return 0}}}});
+  const c=controller({...simple,mongoose:{Types:{ObjectId:TestObjectId}},'../models/chatModel':{Conversation:{findOne:async()=>conv,find:()=>conversations},Message:{find:q=>{filter=q;return messages},aggregate:async pipeline=>{unreadFilter=pipeline[0].$match;return [{_id:'conv',count:2}]}}}});
   let res=response();
   await c.getMessages({user:{id:'me'},params:{id:'conv'},query:{}},res);
   assert.equal(filter.createdAt.$gt.getTime(),b.getTime());
@@ -170,7 +171,9 @@ test('history and unread previews respect the newest per-user cutoff, not the ot
   assert.equal(filter.createdAt.$gt.getTime(),a.getTime());
   res=response();
   await c.getConversations({user:{id:'me'}},res);
-  assert.equal(unreadFilter.createdAt.$gt.getTime(),b.getTime());
+  assert.equal(unreadFilter.$and[0].$or[0].createdAt.$gt.getTime(),b.getTime());
+  assert.equal(String(unreadFilter.readBy.$nin[0]),'me');
+  assert.equal(res.body[0].unreadCount,2);
   assert.equal(res.body[0].lastMessage,null);
 });
 

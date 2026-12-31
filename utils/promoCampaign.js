@@ -195,4 +195,10 @@ async function testAction(userId,action){
     throw error(400,'Acción inválida.');
   });
 }
-module.exports={refresh,start,changeEntry,testAction,control,acceptCampaign};
+async function readPublic(){
+  return require('./promoRead').readPublicCampaign(
+    ()=>Campaign.findOne({slot:'real'}).lean(),
+    ()=>refresh()
+  );
+}
+module.exports={refresh,readPublic,start,changeEntry,testAction,control,acceptCampaign};

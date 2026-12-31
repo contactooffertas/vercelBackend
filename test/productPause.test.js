@@ -6,7 +6,8 @@ function setup(){
   const item={_id:id,user:owner,businessId:'shop',stock:7,price:1500,blocked:true};
   const Business={findOne:()=>({select:()=>({lean:async()=>({_id:'shop'})})})};
   const Product={findOneAndUpdate:async(filter,change)=>{
-    if(!Object.keys(filter).every(key=>filter[key]===item[key]))return null;
+    if(!Object.entries(filter).every(([key,value])=>value&&typeof value==='object'&&Object.hasOwn(value,'$exists')
+      ? Object.hasOwn(item,key)===value.$exists : value===item[key]))return null;
     return Object.assign(item,change.$set);
   }};
   return {item,apply:(uid,state)=>changePause(Product,Business,uid,id,state)};
@@ -30,4 +31,10 @@ test('solo acepta booleanos y sesión válida',async()=>{
   const {apply}=setup();
   for(const value of [null,1,'false',{}])assert.equal((await apply(owner,value)).status,400);
   assert.equal((await apply(undefined,true)).status,400);
+});
+
+test('un producto reservado para una campaña no se puede pausar',async()=>{
+  const {item,apply}=setup();item.promoReservation='campaign';
+  assert.equal((await apply(owner,true)).status,404);
+  assert.equal(item.paused,undefined);
 });
