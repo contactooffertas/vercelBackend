@@ -6,7 +6,7 @@ const {institutions,matchInstitution,fold}=require("../utils/lodgingInstitutions
 const {ensureCategories}=require("../utils/searchService");
 const {findForbiddenInObject}=require("../utils/contentPolicy");
 const fail=(status,message)=>Object.assign(new Error(message),{status});
-const wrap=fn=>async(req,res)=>{try{res.set("Cache-Control","private, no-store");await fn(req,res);}catch(e){if(!e.status)console.error("[lodging]",e.message);res.status(e.status||(e.name==="ValidationError"?400:500)).json({message:e.status||e.name==="ValidationError"?e.message:"No pudimos completar la operación."});}};
+const wrap=fn=>async(req,res)=>{try{res.set("Cache-Control","private, no-store");await fn(req,res);}catch(e){if(!e.status)console.error("[lodging]",e.message);res.status(e.status||(e.name==="ValidationError"?400:e.name==="VersionError"?409:500)).json({message:e.status||e.name==="ValidationError"?e.message:e.name==="VersionError"?"La ficha cambió. Actualizá el estado.":"No pudimos completar la operación."});}};
 const oid=id=>{if(typeof id!=="string"||!mongoose.isValidObjectId(id))throw fail(400,"Identificador inválido");return new mongoose.Types.ObjectId(id);};
 const activeCategory=async()=>{await ensureCategories();return Category.findOne({slug:"hospedaje",active:true}).lean();};
 const requiredCategory=async()=>{const cat=await activeCategory();if(!cat)throw fail(404,"Hospedaje no disponible.");return cat;};
@@ -27,6 +27,8 @@ const checkAdmin=async(req)=>{if(!await isAdminCommerceId(req.user.id))throw fai
 const rate=(owner,action,burst)=>{if(!take('lodging:'+action+':'+owner,burst,burst/6))throw fail(429,'Esperá unos minutos e intentá nuevamente.');};
 const scope=(d)=>[d.lodging,d.owner,d.revision,d.kind].join(':');
 const proofQuery=(doc)=>({lodging:doc._id,revision:doc.reviewVersion,expiresAt:{$gt:new Date()}});
+const noticeSafely=async(doc,kind)=>{try{return await lodgingNotices.enqueue(doc,kind);}catch(e){console.error("[lodging notice]",kind,e.message);return null;}};
+const noticeKinds=["submitted","received","approved","rejected","revoked","blocked"];
 const proofsFor=doc=>Evidence.find(proofQuery(doc)).select('kind hash expiresAt').lean();
 
 const publicStages=[
@@ -81,18 +83,26 @@ router.get("/",wrap(async(req,res)=>{
 // Private notifications in the existing bell, across devices.
 router.get("/notices",auth,wrap(async(req,res)=>{
  const user=oid(req.user.id);
- const rows=await Notice.find({userId:user,read:false,$or:[{"meta.lodgingEvent":{$in:["submitted","approved"]}},{"meta.courierKey":{$exists:true}}]}).select("title message meta.url meta.courierKey").sort({createdAt:-1}).limit(20).lean();
+ const rows=await Notice.find({userId:user,read:false,$or:[{"meta.lodgingEvent":{$in:noticeKinds}},{"meta.courierKey":{$exists:true}}]}).select("title message meta.url meta.courierKey").sort({createdAt:-1}).limit(20).lean();
  res.json(rows.map(n=>({id:String(n._id),title:n.title,body:n.message,url:n.meta.url,kind:n.meta.courierKey?"courier":"lodging"})));
 }));
 router.patch("/notices/:id/read",auth,wrap(async(req,res)=>{
- await Notice.updateOne({_id:oid(req.params.id),userId:oid(req.user.id),$or:[{"meta.lodgingEvent":{$in:["submitted","approved"]}},{"meta.courierKey":{$exists:true}}]},{$set:{read:true}});
+ await Notice.updateOne({_id:oid(req.params.id),userId:oid(req.user.id),$or:[{"meta.lodgingEvent":{$in:noticeKinds}},{"meta.courierKey":{$exists:true}}]},{$set:{read:true}});
  res.json({ok:true});
 }));
 router.get("/mine",auth,wrap(async(req,res)=>{
- const businesses=await Business.find({owner:oid(req.user.id),blocked:{$ne:true},suspended:{$ne:true}}).select("name address location logo categories").lean();
- const items=await Lodging.find({owner:oid(req.user.id)}).select("-searchText").sort({updatedAt:-1}).limit(100).lean();
- const evidence=items.length?await Evidence.find({owner:oid(req.user.id),lodging:{$in:items.map(x=>x._id)},expiresAt:{$gt:new Date()}}).select('lodging revision kind expiresAt').lean():[];
- res.json({businesses,items:items.map(i=>({...i,proofs:evidence.filter(e=>String(e.lodging)===String(i._id)&&e.revision===i.reviewVersion).map(e=>e.kind)}))});
+ const owner=oid(req.user.id);
+ const businesses=await Business.find({owner,blocked:{$ne:true},suspended:{$ne:true}}).select("name address location logo categories").lean();
+ const items=await Lodging.find({owner}).select("-searchText").sort({updatedAt:-1}).limit(100).lean();
+ const evidence=items.length?await Evidence.find({owner:oid(req.user.id),lodging:{$in:items.map(x=>x._id)},expiresAt:{$gt:new Date()}}).select('lodging revision kind expiresAt createdAt').lean():[];
+ // Repair missing owner receipts for existing pending requests, only on their own account.
+ const pending=items.filter(i=>i.verificationStatus==="pending");
+ if(pending.length){
+  const ids=pending.map(i=>lodgingNotices.eventId(i,"received"));
+  const existing=new Set((await Notice.find({_id:{$in:ids},userId:owner}).select("_id").lean()).map(n=>String(n._id)));
+  await Promise.all(pending.filter(i=>!existing.has(lodgingNotices.eventId(i,"received"))).map(i=>noticeSafely({...i,owner},"received")));
+ }
+ res.json({businesses,items:items.map(i=>{const docs=evidence.filter(e=>String(e.lodging)===String(i._id)&&e.revision===i.reviewVersion);return {...i,proofs:docs.map(e=>e.kind),proofDetails:docs.map(({kind,createdAt,expiresAt})=>({kind,createdAt,expiresAt}))};})});
 }));
 async function save(req,res){
  const cat=await requiredCategory(),data=req.body||{},owner=oid(req.user.id);
@@ -103,6 +113,7 @@ async function save(req,res){
  let doc=req.params.id?await Lodging.findOne({_id:oid(req.params.id),owner}).select("+owner"):new Lodging({owner,category:"hospedaje"});
  if(!doc)throw fail(404,"Ficha no encontrada");
  if(doc.blocked)throw fail(403,"Ficha bloqueada por administración");
+ if(doc.verificationStatus==="pending")throw fail(409,"La inscripción está en revisión. No se puede modificar hasta que administración resuelva.");
  if(doc.category!=="hospedaje")throw fail(409,"Categoría de la ficha modificada");
  if(!cat.subcategories.some(s=>s.slug===data.subtype))throw fail(400,"Elegí un tipo de alojamiento");
  const name=string(data.name,120),exact=V.exactAddress(data.street,data.streetNumber,data.locality);
@@ -139,18 +150,27 @@ router.post('/mine/:id/submit',auth,wrap(async(req,res)=>{
  if(req.body?.accepted!==true)throw fail(400,'Aceptá las condiciones de inscripción.');
  const cat=await requiredCategory();
  const doc=await Lodging.findOne({_id:oid(req.params.id),owner,blocked:false}).lean();
- if(doc?.verificationStatus==='pending'){await lodgingNotices.enqueue(doc,'submitted');return res.json({ok:true});}
- if(!doc||!cat.subcategories.some(s=>s.slug===doc.subtype)||!V.canSubmit(doc.verificationStatus,await proofsFor(doc)))throw fail(409,'Adjuntá los tres documentos y las tres fotos diferentes requeridas.');
+ if(doc?.verificationStatus==='pending'){const [,receipt]=await Promise.all([noticeSafely(doc,'submitted'),noticeSafely({...doc,owner},'received')]);return res.json({ok:true,verificationStatus:'pending',reviewSubmittedAt:doc.reviewSubmittedAt,noticeQueued:!!receipt});}
+ if(!doc||doc.verificationStatus!=="draft"||!cat.subcategories.some(s=>s.slug===doc.subtype)||!V.canSubmit(doc.verificationStatus,await proofsFor(doc)))throw fail(409,'Adjuntá los tres documentos y las tres fotos diferentes requeridas.');
  if(!V.exactAddress(doc.street,doc.streetNumber,doc.locality))throw fail(409,'Completá la dirección exacta antes de enviar.');
  if(!await ownerAllowed(doc,owner))throw fail(403,'Cuenta o negocio no disponible.');
- const result=await Lodging.updateOne({_id:doc._id,reviewVersion:doc.reviewVersion,verificationStatus:{$in:['draft','rejected']},blocked:false},{$set:{verificationStatus:'pending',reviewSubmittedAt:new Date(),addressVerified:false,photosVerified:false,verifiedUntil:null,reviewNote:null}});
+ const reviewSubmittedAt=new Date();
+ const result=await Lodging.updateOne({_id:doc._id,reviewVersion:doc.reviewVersion,verificationStatus:'draft',blocked:false},{$set:{verificationStatus:'pending',reviewSubmittedAt,addressVerified:false,photosVerified:false,verifiedUntil:null,reviewNote:null},$inc:{__v:1}});
  if(!result.modifiedCount)throw fail(409,'La ficha cambió; recargá.');
- await lodgingNotices.enqueue(doc,'submitted');
- res.json({ok:true});
+ const [,receipt]=await Promise.all([noticeSafely(doc,'submitted'),noticeSafely({...doc,owner},'received')]);
+ res.json({ok:true,verificationStatus:'pending',reviewSubmittedAt,noticeQueued:!!receipt});
 }));
 
 router.put("/mine/:id",auth,wrap(save));
-router.patch("/mine/:id/pause",auth,wrap(async(req,res)=>{const doc=await Lodging.findOneAndUpdate({_id:oid(req.params.id),owner:oid(req.user.id)},{$set:{active:false}},{new:true});if(!doc)throw fail(404,"Ficha no encontrada");res.json({ok:true});}));
+router.patch("/mine/:id/pause",auth,wrap(async(req,res)=>{const doc=await Lodging.findOneAndUpdate({_id:oid(req.params.id),owner:oid(req.user.id),verificationStatus:"approved",blocked:false},{$set:{active:false},$inc:{__v:1}},{new:true});if(!doc)throw fail(404,"Ficha no encontrada");res.json({ok:true});}));
+router.patch("/mine/:id/resume",auth,wrap(async(req,res)=>{
+ const owner=await checkUser(req),cat=await requiredCategory();
+ const doc=await Lodging.findOne({_id:oid(req.params.id),owner,blocked:false,category:"hospedaje",verificationStatus:"approved",addressVerified:true,photosVerified:true,verifiedUntil:{$gt:new Date()},subtype:{$in:cat.subcategories.map(s=>s.slug)}}).lean();
+ if(!doc||!await ownerAllowed(doc,owner))throw fail(409,"No hay una aprobación vigente para publicar.");
+ const result=await Lodging.updateOne({_id:doc._id,reviewVersion:doc.reviewVersion,verificationStatus:"approved",blocked:false,verifiedUntil:{$gt:new Date()}},{$set:{active:true},$inc:{__v:1}});
+ if(!result.matchedCount)throw fail(409,"La ficha cambió. Actualizá el estado.");
+ res.json({ok:true});
+}));
 async function getPublic(id){
  const cat=await requiredCategory();const rows=await Lodging.aggregate([{$match:{...available(),_id:oid(id),subtype:{$in:cat.subcategories.map(x=>x.slug)}}},...publicStages,...ratings,project]).option({maxTimeMS:5000});
  if(!rows.length)throw fail(404,"Alojamiento no disponible");return rows[0];
@@ -220,12 +240,12 @@ router.post("/:id/review",auth,wrap(async(req,res)=>{
 module.exports=router;
 module.exports.adminList=wrap(async(req,res)=>{
  await checkAdmin(req);
- const [items,reviews]=await Promise.all([Lodging.find().select("name address location addressVerified photosVerified active blocked category verificationStatus reviewVersion reviewSubmittedAt reviewedAt verifiedUntil reviewNote").sort({reviewSubmittedAt:-1,updatedAt:-1}).limit(100).lean(),Review.find({status:"pending"}).select("rating comment lodging updatedAt").populate("lodging","name").sort({createdAt:1}).limit(100).lean()]);
- const evidence=items.length?await Evidence.find({lodging:{$in:items.map(i=>i._id)},expiresAt:{$gt:new Date()}}).select('lodging revision kind expiresAt').lean():[];
+ const [items,reviews]=await Promise.all([Lodging.find().select("+owner name address location addressVerified photosVerified active blocked category verificationStatus reviewVersion reviewSubmittedAt reviewedAt verifiedUntil reviewNote").sort({reviewSubmittedAt:-1,updatedAt:-1}).limit(100).lean(),Review.find({status:"pending"}).select("rating comment lodging updatedAt").populate("lodging","name").sort({createdAt:1}).limit(100).lean()]);
+ const evidence=items.length?await Evidence.find({lodging:{$in:items.map(i=>i._id)},expiresAt:{$gt:new Date()}}).select('lodging revision kind expiresAt createdAt').lean():[];
  const approved=items.filter(i=>i.verificationStatus==="approved");
  const mailNotices=approved.length?await Notice.find({_id:{$in:approved.map(i=>lodgingNotices.eventId(i,"approved"))}}).select("meta.emailState").lean():[];
  const emailById=new Map(mailNotices.map(n=>[String(n._id),n.meta.emailState]));
- res.json({items:items.map(i=>({...i,approvalEmail:i.verificationStatus==="approved"?(emailById.get(lodgingNotices.eventId(i,"approved"))||"pending"):undefined,proofs:evidence.filter(e=>String(e.lodging)===String(i._id)&&e.revision===i.reviewVersion)})),reviews});
+ res.json({items:items.map(({owner,...i})=>({...i,ownSubmission:String(owner)===String(req.user.id),approvalNotice:emailById.has(lodgingNotices.eventId(i,"approved")),approvalEmail:i.verificationStatus==="approved"?(emailById.get(lodgingNotices.eventId(i,"approved"))||"missing"):undefined,proofs:evidence.filter(e=>String(e.lodging)===String(i._id)&&e.revision===i.reviewVersion)})),reviews});
 });
 module.exports.adminEvidence=wrap(async(req,res)=>{
  await checkAdmin(req);const e=await Evidence.findOne({_id:oid(req.params.id),expiresAt:{$gt:new Date()}}).select('+data +iv +tag');
@@ -242,11 +262,13 @@ module.exports.adminVerify=wrap(async(req,res)=>{
  if(body.action==="retry-notice"){
   if(doc.verificationStatus!=="approved"||doc.blocked||body.revision!==doc.reviewVersion||String(doc.owner)===String(req.user.id))throw fail(409,"La ficha no tiene una aprobación vigente.");
   rate(req.user.id,"retry-notice",8);
-  await lodgingNotices.enqueue(doc,"approved");return res.json({ok:true});
+  const notice=await noticeSafely(doc,"approved");if(!notice)throw fail(503,"No se pudo registrar el aviso. La aprobación no cambió.");return res.json({ok:true,noticeQueued:true});
  }
  if(body.action==='approve'){
   if(String(doc.owner)===String(req.user.id))throw fail(403,'La cuenta revisora no puede aprobar su propia ficha.');
   if(doc.blocked||doc.verificationStatus!=='pending'||body.revision!==doc.reviewVersion||!V.approvalValid(body))throw fail(409,'Revisá documentos, fotos, referencia y vencimiento (máximo 180 días).');
+  const cat=await requiredCategory();
+  if(doc.category!==cat.slug||!cat.subcategories.some(s=>s.slug===doc.subtype))throw fail(409,'La categoría o el tipo de hospedaje no está activo.');
   const proofs=await proofsFor(doc);
   if(!V.canSubmit('draft',proofs)||!V.exactAddress(doc.street,doc.streetNumber,doc.locality)||!await ownerAllowed(doc,doc.owner))throw fail(409,'Faltan documentos, fotos distintas, domicilio exacto o cuenta habilitada.');
   // Keep only approved public photos for the validity of the review; private documents retain their original TTL.
@@ -259,9 +281,10 @@ module.exports.adminVerify=wrap(async(req,res)=>{
  else if(body.action==='unblock')updates={blocked:false,verificationStatus:'draft',addressVerified:false,photosVerified:false,verifiedUntil:null,reviewVersion:randomUUID()};
  else throw fail(400,'Acción inválida.');
  filter.blocked=doc.blocked;
- if(!(await Lodging.updateOne(filter,{$set:updates})).modifiedCount)throw fail(409,'Ficha modificada o sin cambios.');
- if(body.action==='approve')await lodgingNotices.enqueue({...doc,...updates},'approved');
- res.json({ok:true});
+ if(!(await Lodging.updateOne(filter,{$set:updates,$inc:{__v:1}})).modifiedCount)throw fail(409,'Ficha modificada o sin cambios.');
+ const kind={approve:'approved',reject:'rejected',revoke:'revoked',block:'blocked'}[body.action];
+ const notice=kind?await noticeSafely({...doc,...updates},kind):null;
+ res.json({ok:true,verificationStatus:updates.verificationStatus,active:doc.active,verifiedUntil:updates.verifiedUntil,noticeQueued:!!notice});
 });
 module.exports.adminReview=wrap(async(req,res)=>{
  await checkAdmin(req);
