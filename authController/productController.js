@@ -9,6 +9,8 @@ const Featured = require("../models/featuredModel");
 const User     = require("../models/userModel");
 const cloudinary = require("../config/cloudinary");
 const fs = require("fs");
+const {sharedRead,publicMetadataHeaders}=require("../utils/sharedPublicRead");
+const {catalogLimit,MAX_ROTATING_LIMIT,literalProductSearch,PUBLIC_PRODUCT_SELECT,PUBLIC_PRODUCT_PROJECT}=require("../utils/catalogBudget");
 
 async function safeCloudinaryDestroy(publicId) {
   if (!publicId) return;
@@ -528,7 +530,7 @@ exports.getFeaturedProducts = async (req, res) => {
     const userLng = lng ? parseFloat(lng) : null;
     const hasUserLocation = userLat !== null && userLng !== null && !isNaN(userLat) && !isNaN(userLng);
     const maxUserRadiusKM = userRadius ? parseInt(userRadius) / 1000 : null;
-    const maxResults = parseInt(limit) || 40;
+    const maxResults = catalogLimit(limit,40,MAX_ROTATING_LIMIT);
 
     const categoryFilter = category
       ? { category: { $in: categoryQueryValues(category) } }
@@ -541,7 +543,7 @@ exports.getFeaturedProducts = async (req, res) => {
       blocked:       { $ne: true },
       ...categoryFilter,
     })
-      .populate("businessId", BIZ_SELECT)
+      .select(PUBLIC_PRODUCT_SELECT).populate("businessId", BIZ_SELECT)
       .lean();
 
     const featuredIndividualIds = new Set(featuredIndividual.map(p => p._id.toString()));
@@ -563,7 +565,7 @@ exports.getFeaturedProducts = async (req, res) => {
         blocked:    { $ne: true },
         ...categoryFilter,
       })
-        .populate("businessId", BIZ_SELECT)
+        .select(PUBLIC_PRODUCT_SELECT).populate("businessId", BIZ_SELECT)
         .lean();
 
       const countPerBiz = {};
@@ -612,7 +614,7 @@ exports.getFeaturedProducts = async (req, res) => {
         ...categoryFilter,
       })
         .limit(maxResults * 3)
-        .populate("businessId", BIZ_SELECT)
+        .select(PUBLIC_PRODUCT_SELECT).populate("businessId", BIZ_SELECT)
         .lean();
 
       const organicMapped = organicRaw
@@ -657,7 +659,7 @@ function buildOrganicQuery(excludeIds, category, search, businessId) {
   };
   if (excludeIds?.length) query._id = { $nin: excludeIds };
   if (category)   query.category   = { $in: categoryQueryValues(category) };
-  if (search)     query.name       = { $regex: search, $options: "i" };
+  if (search)     query.name       = { $regex: literalProductSearch(search), $options: "i" };
   if (businessId) query.businessId = businessId;
   return query;
 }
@@ -667,10 +669,10 @@ exports.getPublicProducts = async (req, res) => {
     const { lat, lng, category, search, businessId, limit, userId, userRadius, excludeIds } = req.query;
 
     const parsedExclude = excludeIds ? JSON.parse(excludeIds) : [];
-    const maxResults    = parseInt(limit) || 100;
+    const maxResults    = catalogLimit(limit,100);
     const query         = buildOrganicQuery(parsedExclude, category, search, businessId);
 
-    const raw      = await Product.find(query).limit(maxResults * 3).populate("businessId", BIZ_SELECT).lean();
+    const raw      = await Product.find(query).limit(maxResults * 3).select(PUBLIC_PRODUCT_SELECT).populate("businessId", BIZ_SELECT).lean();
     const products = raw.map(mapBusiness);
 
     const userLat = lat ? parseFloat(lat) : null;
@@ -709,13 +711,13 @@ exports.getPublicProducts = async (req, res) => {
 
 exports.getRandomProducts = async (req, res) => {
   try {
-    const limit = parseInt(req.query.limit) || 20;
+    const limit = catalogLimit(req.query.limit,20,MAX_ROTATING_LIMIT);
     const { lat, lng, userId, userRadius, excludeIds, category, search } = req.query;
 
     const parsedExclude = excludeIds ? JSON.parse(excludeIds) : [];
     const matchQuery    = buildOrganicQuery(parsedExclude, category, search);
 
-    const raw       = await Product.aggregate([{ $match: matchQuery }, { $sample: { size: limit * 3 } }]);
+    const raw       = await Product.aggregate([{ $match: matchQuery }, { $sample: { size: limit * 3 } }, { $project: PUBLIC_PRODUCT_PROJECT }]);
     const populated = await Product.populate(raw, { path: "businessId", select: BIZ_SELECT });
     const products  = populated.map(mapBusiness);
 
@@ -768,13 +770,18 @@ exports.getFeaturedBusinesses = async (req, res) => {
   }
 };
 
+const publicStatsRead=sharedRead(async()=>{
+  const [totalProducts,totalBusinesses]=await Promise.all([
+    Product.countDocuments({paused:{$ne:true},blocked:{$ne:true}}),
+    Business.countDocuments({blocked:{$ne:true}}),
+  ]);
+  return {totalProducts,totalBusinesses};
+},{ttlMs:30000});
 exports.getPublicStats = async (req, res) => {
   try {
-    const [totalProducts, totalBusinesses] = await Promise.all([
-      Product.countDocuments({ paused: { $ne: true }, blocked: { $ne: true } }),
-      Business.countDocuments({ blocked: { $ne: true } }),
-    ]);
-    res.json({ totalProducts, totalBusinesses });
+    const stats=await publicStatsRead.get();
+    publicMetadataHeaders(req,res);
+    res.json(stats);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

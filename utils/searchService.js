@@ -83,17 +83,25 @@ function seedForCategory(category) {
 let seedPromise = null;
 let seedReady = false;
 
-async function ensureCategories() {
-  await Promise.all(
-    DEFAULT_CATEGORIES.map(([name, slug, iconName], i) =>
-      Category.updateOne(
-        { slug },
-        { $setOnInsert: { name, slug, iconName, order: i, active: true } },
-        { upsert: true }
-      ).catch(() => {})
-    )
-  );
-}
+// Cold instances first check existing slugs; normal traffic does not issue twelve
+// no-op writes per category list. A missing default is still inserted without
+// overwriting admin changes, including inactive categories.
+const categorySeed = require("./sharedPublicRead").sharedRead(async () => {
+  const slugs=DEFAULT_CATEGORIES.map(([,slug])=>slug);
+  const existing=new Set(await Category.distinct("slug",{slug:{$in:slugs}}));
+  await Promise.all(DEFAULT_CATEGORIES.map(async ([name,slug,iconName],i)=>{
+    if(existing.has(slug))return;
+    try {
+      await Category.updateOne({slug},
+        {$setOnInsert:{name,slug,iconName,order:i,active:true}},{upsert:true});
+    } catch (error) {
+      // Another instance can insert the same default between distinct and upsert.
+      if(error?.code!==11000)throw error;
+    }
+  }));
+  return true;
+},{ttlMs:60000});
+async function ensureCategories(){return categorySeed.get();}
 
 async function seedDatabaseOnce() {
   await ensureCategories();

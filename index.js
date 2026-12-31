@@ -6,6 +6,7 @@ const path      = require('path');
 const connectDB = require('./config/db');
 const { blockForbiddenContent } = require('./utils/contentPolicy');
 const { hidePublicRatings } = require('./utils/publicRatings');
+const { requiresPromoCheck } = require('./utils/promoRead');
 
 // ── Rutas ─────────────────────────────────────────────────────────────────────
 const registerRecoveryRoutes = require('./routes/registerRecoveryRoute');
@@ -113,9 +114,10 @@ app.use('/api/auth',            registerRecoveryRoutes);
 app.use('/api/auth',            authRoutes);
 app.use('/api/user',            userRoutes);
 // Catch up after cold starts before catalog or checkout accesses prices.
-app.use(['/api/products','/api/cart','/api/orders','/api/search','/api/business'], async (_req,res,next)=>{
+app.use(['/api/products','/api/cart','/api/orders','/api/search','/api/business'], async (req,res,next)=>{
   try {
     await connectDB();
+    if(!requiresPromoCheck(req.method,req.originalUrl))return next();
     const due=await require('./models/promoCampaignModel').exists({slot:'real',$or:[
       {ends_at:{$lte:new Date()}},{status:'COUNTDOWN_24H',live_starts_at:{$lte:new Date()}}
     ]});

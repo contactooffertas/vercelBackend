@@ -6,6 +6,7 @@ const { Conversation, Message } = require('../models/chatModel');
 const cloudinary = require('../config/cloudinary');
 const { findForbiddenInObject } = require('../utils/contentPolicy');
 const {getOfficialBusiness,OFFICIAL_NAME}=require('../utils/adminCommerce');
+const {batchUnread}=require('../utils/chatUnreadBatch');
 
 // ─── Helpers privados ─────────────────────────────────────────────────────────
 
@@ -68,7 +69,7 @@ async function destroyChatImage(publicId) {
   });
 }
 
-async function _formatConv(conv, userId, officialBusiness = null, identities = new Map()) {
+async function _formatConv(conv, userId, officialBusiness = null, identities = new Map(), unreadCount) {
   const other = conv.participants.find(
     p => p._id.toString() !== userId.toString()
   );
@@ -80,7 +81,7 @@ async function _formatConv(conv, userId, officialBusiness = null, identities = n
   const last = conv.lastMessage && (!clearedAt || new Date(conv.lastMessage.createdAt) > clearedAt)
     ? conv.lastMessage
     : null;
-  const uc   = await _unreadCount(conv._id, userId, clearedAt);
+  const uc   = unreadCount ?? await _unreadCount(conv._id, userId, clearedAt);
   const official = conv.kind !== "group" && other && officialBusiness && String(other._id) === String(officialBusiness.owner);
   const officialContact = official ? {id:String(officialBusiness._id),name:OFFICIAL_NAME,logo:officialBusiness.logo||""} : null;
 
@@ -193,11 +194,14 @@ exports.getConversations = async (req, res) => {
       .populate({ path: 'lastMessage', select: 'text image createdAt' })
       .sort({ updatedAt: -1 });
 
+    if(!convs.length)return res.json([]);
     const official = await getOfficialBusiness().catch(()=>null);
     const owners=[...new Set(convs.filter(c=>c.kind!=='group').flatMap(c=>c.participants.map(p=>String(p._id)).filter(id=>id!==String(me)&&/^[a-f0-9]{24}$/i.test(id))))];
     let identities=new Map();
     if(owners.length)try{identities=await require('../utils/publicIdentity').certifiedForOwners(owners);}catch(err){console.warn('[chat identity]',err.message);}
-    const result = await Promise.all(convs.map(c => _formatConv(c, me, official,identities)));
+    const userId=new (require('mongoose').Types.ObjectId)(String(me));
+    const counts=await batchUnread(Message,convs,userId,clearedAtFor);
+    const result = await Promise.all(convs.map(c => _formatConv(c, me, official,identities,counts.get(String(c._id))??0)));
     res.json(result);
   } catch (err) {
     console.error('[chat] getConversations:', err);

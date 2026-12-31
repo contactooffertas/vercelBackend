@@ -18,6 +18,7 @@ const {
 } = require("../utils/searchService");
 const { findManagedForbiddenText } = require("../utils/contentPolicy");
 const cloudinary = require("../config/cloudinary");
+const {sharedRead,publicMetadataHeaders}=require("../utils/sharedPublicRead");
 
 function normalizeProductMedia(product) {
   if (!product) return product;
@@ -107,11 +108,15 @@ function selectSearchRadius(products, lat, lng, requestedRadius) {
   return { products: located, requestedRadius, effectiveRadius: 0, expanded: true };
 }
 
-exports.publicCategories = async (_req, res) => {
+const publicCategoryRead=sharedRead(async()=>{
+  await ensureCategories();
+  return Category.find({active:true}).sort({order:1,name:1}).lean();
+});
+exports.publicCategories = async (req, res) => {
   try {
-    await ensureCategories();
-    const categories = await Category.find({ active: true }).sort({ order: 1, name: 1 }).lean();
-    res.json({ categories });
+    const categories=await publicCategoryRead.get();
+    publicMetadataHeaders(req,res);
+    res.json({categories});
   } catch (error) {
     res.status(500).json({ message: "No se pudieron cargar las categorías" });
   }
@@ -366,6 +371,7 @@ exports.adminCreateCategory = async (req, res) => {
         { upsert: true }
       ).catch(()=>{});
     }
+    publicCategoryRead.invalidate();
     res.json(category);
   } catch (error) {
     res.status(500).json({ message: "Error creando categoría" });
@@ -384,6 +390,7 @@ exports.adminUpdateCategory = async (req, res) => {
     category.active = req.body.active !== false;
     if (req.body.order !== undefined) category.order = Number(req.body.order);
     await category.save();
+    publicCategoryRead.invalidate();
 
     if (oldSlug !== newSlug) {
       await SearchKeyword.updateMany({ category: oldSlug }, { $set: { category: newSlug } });
@@ -402,6 +409,7 @@ exports.adminDeleteCategory = async (req, res) => {
     if (!category) return res.status(404).json({ message: "Categoría no encontrada" });
     category.active = false;
     await category.save();
+    publicCategoryRead.invalidate();
     res.json({ ok: true });
   } catch (error) {
     res.status(500).json({ message: "Error desactivando categoría" });
