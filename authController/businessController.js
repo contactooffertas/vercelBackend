@@ -193,7 +193,7 @@ exports.upsertBusiness = async (req, res) => {
     const lng     = parseFloat(req.body.lng);
     const address = (req.body.address || "").trim();
 
-    if (!req.body.lat || !req.body.lng || isNaN(lat) || isNaN(lng)) {
+    if (!official && (!req.body.lat || !req.body.lng || isNaN(lat) || isNaN(lng))) {
       console.warn("⚠️ [upsertBusiness] Falta ubicación");
       return res.status(400).json({ message: "La ubicación del negocio es obligatoria." });
     }
@@ -202,6 +202,7 @@ exports.upsertBusiness = async (req, res) => {
     const updateData = {
       name: businessName, identityNameKey, description: req.body.description,
       city: req.body.city, phone, address, location, categories,
+      ...(official ? OFFICIAL_VIRTUAL : {virtualStore:false}),
       owner: req.user.id,
       ...(official ? {logo:OFFICIAL_LOGO} : logoUrl ? {logo:logoUrl,logoPublicId} : {}),
     };
@@ -214,8 +215,13 @@ exports.upsertBusiness = async (req, res) => {
     if(!business)return res.status(409).json({message:"El negocio cambió durante la edición. Volvé a cargarlo."});
     console.log("✅ [upsertBusiness] Guardado → id:", business._id);
 
-    await User.findByIdAndUpdate(req.user.id, { lat, lng, locationEnabled: true, businessId: business._id });
-    await syncProductsLocation(business._id, lng, lat);
+    if (official) {
+      await User.findByIdAndUpdate(req.user.id, { businessId: business._id });
+      await Product.updateMany({businessId:business._id},{$set:{location:null,deliveryRadius:0}});
+    } else {
+      await User.findByIdAndUpdate(req.user.id, { lat, lng, locationEnabled: true, businessId: business._id });
+      await syncProductsLocation(business._id, lng, lat);
+    }
 
     res.json(business);
   } catch (error) {
@@ -489,7 +495,7 @@ exports.getNearbyBusinesses = async (req, res) => {
     const visibility=require("../utils/categoryVisibility");
     const disabled=await visibility.inactiveValues();
     if(category&&categoryQueryValues(category).some(c=>disabled.includes(c)))return res.json([]);
-    const geoQuery = { blocked: { $ne: true },suspended:{$ne:true} };
+    const geoQuery = { blocked: { $ne: true },suspended:{$ne:true},virtualStore:{$ne:true} };
 
     if (relatedCategories.length || relatedBusinessIds.length) {
       geoQuery.$or = [];
@@ -689,15 +695,13 @@ exports.resolveBusinessAppeal = async (req, res) => {
 
 
 const { isSafeHttpsUrl, paymentMode } = require("../utils/externalPayment");
-const { isAdminCommerceId, OFFICIAL_NAME, OFFICIAL_LOGO, OFFICIAL_BRANDING, resolveBusinessName, getOfficialBusiness } = require("../utils/adminCommerce");
+const { isAdminCommerceId, OFFICIAL_NAME, OFFICIAL_LOGO, OFFICIAL_BRANDING, OFFICIAL_VIRTUAL, resolveBusinessName, getOfficialBusiness } = require("../utils/adminCommerce");
 
 exports.getAdminCommerceCapability = async (req,res) => {
   try {
     const enabled = await isAdminCommerceId(req.user.id);
-    const business = enabled ? await Business.findOne({owner:req.user.id}).sort({_id:1}).select("_id name logo").lean() : null;
-    // Migración idempotente del nombre y logotipo de su negocio existente, solo al autenticar
-    // la cuenta autorizada. No se crea un comercio sin los datos de alta.
-    if (business && (business.name !== OFFICIAL_NAME || business.logo !== OFFICIAL_LOGO)) await Business.updateOne({_id:business._id,owner:req.user.id},{$set:OFFICIAL_BRANDING});
+    const business = enabled ? await Business.findOne({owner:req.user.id}).sort({_id:1}).select("_id").lean() : null;
+    if (business) await getOfficialBusiness();
     res.set("Cache-Control","no-store").json({enabled,businessId:business ? String(business._id) : null,officialName:enabled?OFFICIAL_NAME:null});
   } catch { res.status(503).json({message:"No se pudo comprobar la cuenta."}); }
 };
@@ -873,3 +877,4 @@ exports.disconnectMercadoPago = async (req, res) => {
     res.status(500).json({ message: "No se pudo desconectar Mercado Pago" });
   }
 };
+

@@ -207,7 +207,8 @@ exports.createProduct = async (req, res) => {
   try {
     const business = await Business.findOne({ owner: req.user.id });
     if (!business) return res.status(400).json({ message: "Crea tu negocio primero" });
-    if (!business.location?.coordinates?.length)
+    const virtual = business.virtualStore === true && await require("../utils/adminCommerce").isAdminCommerceId(req.user.id);
+    if (!virtual && !business.location?.coordinates?.length)
       return res.status(400).json({ message: "Tu negocio no tiene ubicación. Editá tu negocio y agregá una dirección." });
 
     const categoryValidation = await validateProductCategory(business, req.body.category);
@@ -243,13 +244,13 @@ exports.createProduct = async (req, res) => {
       originalPrice:  originalPrice ? parseFloat(originalPrice) : null,
       discount:       parseFloat(discount || 0),
       stock:          parseInt(stock || 10),
-      deliveryRadius: parseFloat(deliveryRadius || 0),
+      deliveryRadius: virtual ? 0 : parseFloat(deliveryRadius || 0),
       flashOffer,
       user:           req.user.id,
       businessId:     business._id,
       image:          imageUrl,
       imagePublicId:  publicId,
-      location:       { type: "Point", coordinates: business.location.coordinates },
+      location:       virtual ? null : { type: "Point", coordinates: business.location.coordinates },
       blocked:        false,
       blockedReason:  "",
     });
@@ -339,8 +340,9 @@ exports.updateProduct = async (req, res) => {
     product.category = categoryValidation.category;
 
     if (product.businessId) {
-      const biz = await Business.findById(product.businessId).select("location");
-      if (biz?.location?.coordinates?.length)
+      const biz = await Business.findById(product.businessId).select("location virtualStore");
+      if (biz?.virtualStore === true) { product.location = null; product.deliveryRadius = 0; }
+      else if (biz?.location?.coordinates?.length)
         product.location = { type: "Point", coordinates: biz.location.coordinates };
     }
 
@@ -934,4 +936,5 @@ exports.getProductShareCard = async (req, res) => {
     res.redirect(302, FRONTEND_URL);
   }
 };
+
 

@@ -8,6 +8,7 @@ const businessSchema = new mongoose.Schema(
     city: { type: String, default: "" },
     phone: { type: String, default: "" },
     address: { type: String, default: "" },
+    virtualStore: { type: Boolean, default: false },
     logo: { type: String, default: "" },
     appearanceTheme: {type:String,enum:["clasico","oceano","grafito","cobre","marfil"],default:"clasico"},
     logoPublicId: { type: String, default: "" },
@@ -86,3 +87,4 @@ businessSchema.index({ location: "2dsphere" });
 businessSchema.index({ owner: 1 });
 
 module.exports = mongoose.model("Business", businessSchema);
+
