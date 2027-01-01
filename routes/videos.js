@@ -10,11 +10,11 @@ const {findForbiddenInObjectAsync}=require('../utils/contentPolicy');
 const router=express.Router();
 const {ownsClip,changeVideoPause}=require('../utils/videoPause');
 const {viewerKey,recordView}=require('../utils/videoViews');
-let viewIndex;
+let viewIndex,uploadIndex;
 const oid=mongoose.Schema.Types.ObjectId;
 const schema=new mongoose.Schema({
   shop:{type:oid,required:true,index:true},owner:{type:oid,required:true},
-  title:{type:String,required:true},asset:{type:String,required:true},duration:Number,
+  title:{type:String,required:true},asset:{type:String,required:true},duration:Number,uploadKey:String,
   status:{type:String,enum:['live','paused','review','deleted'],default:'live',index:true},
   views:{type:Number,default:0},termsAt:Date,likes:[String],saved:[String],reporters:[String],reason:String,reportedAt:Date
 },{timestamps:true});
@@ -146,12 +146,19 @@ router.post('/',auth,member,route(async(req,res)=>{
   if(req.body.terms!=='v1'||!req.file||!['video/mp4','video/webm'].includes(req.file.mimetype))throw error(400,'Seleccioná un video válido y aceptá las normas.');
   let bytes=req.file.buffer;
   const {batch,part,count}=req.body;
+  let parts,uploadKey;
+  const owner=String(req.user.id);
   if(batch!==undefined){
     if(!/^[a-f0-9]{32}$/.test(String(batch))||!/^([1-5])$/.test(count)||!/^\d$/.test(part)||+part>=+count)
       throw error(400,'Datos de carga inválidos.');
-    const parts=mongoose.connection.collection('rm_clip_parts');
+    uploadKey=owner+':'+batch;
+    if(!uploadIndex)uploadIndex=Clip.collection.createIndex({uploadKey:1},{unique:true,sparse:true,name:'clip_upload_key'}).catch(e=>{uploadIndex=undefined;throw e});
+    await uploadIndex;
+    const existing=await Clip.findOne({uploadKey,owner,shop:s._id}).lean();
+    if(existing)return res.json(view(existing,s,owner));
+    parts=mongoose.connection.collection('rm_clip_parts');
     await parts.createIndex({expires:1},{expireAfterSeconds:0});
-    const owner=String(req.user.id),key=owner+'-'+part;
+    const key=owner+'-'+batch+'-'+part;
     const match={owner,batch,count,mime:req.file.mimetype,expires:{$gt:new Date()}};
     if(+part<+count-1){
       await parts.replaceOne({_id:key},{_id:key,owner,batch,count,part,mime:req.file.mimetype,bytes,expires:new Date(Date.now()+900000)},{upsert:true});
@@ -160,7 +167,6 @@ router.post('/',auth,member,route(async(req,res)=>{
     const rows=await parts.find(match,{promoteBuffers:true}).sort({part:1}).toArray();
     if(rows.length!==+count-1||rows.some((r,i)=>+r.part!==i))throw error(409,'La carga se interrumpió. Volvé a publicar el video.');
     bytes=Buffer.concat([...rows.map(r=>Buffer.isBuffer(r.bytes)?r.bytes:Buffer.from(r.bytes.value(true))),bytes]);
-    await parts.deleteMany({owner,batch});
   }
   if(!(bytes.toString('ascii',4,8)==='ftyp'||bytes.subarray(0,4).toString('hex')==='1a45dfa3'))throw error(422,'Formato de video no válido.');
   const result=await new Promise((resolve,reject)=>{
@@ -168,12 +174,28 @@ router.post('/',auth,member,route(async(req,res)=>{
       transformation:[{duration:90,width:540,height:960,crop:'pad',background:'rgb:142e46',video_codec:'h264',bit_rate:'750k'}]},
       (err,data)=>err?reject(err):resolve(data)).end(bytes);
   });
+  let c;
   try{
     if(result.type!=='authenticated'||result.format!=='mp4'||result.width!==540||result.height!==960||!(result.duration>0&&result.duration<=90.1)||result.bytes>20000000)
       throw error(422,'No se pudo normalizar el video a 90 segundos. Probá otro archivo.');
     if(!await paid(await shopOf(req.user.id)))throw unavailable();
-    const c=await Clip.create({owner:req.user.id,shop:s._id,title,asset:result.public_id,duration:Math.min(90,Math.ceil(result.duration)),termsAt:new Date()});
-    if(active(s) && c.status==='live'){
+    c=await Clip.create({owner:req.user.id,shop:s._id,title,asset:result.public_id,duration:Math.min(90,Math.ceil(result.duration)),termsAt:new Date(),...(uploadKey?{uploadKey}:{})});
+  }catch(e){
+    // The DB response itself may have been lost after the write succeeded.
+    if(uploadKey){
+      const existing=await Clip.findOne({uploadKey,owner,shop:s._id}).lean();
+      if(existing){
+        if(existing.asset!==result.public_id)await removeAsset(result.public_id);
+        return res.json(view(existing,s,owner));
+      }
+    }
+    await removeAsset(result.public_id);
+    throw e;
+  }
+  // Only clean up after the clip was durably created. A transient failure can
+  // reuse all parts, and a lost response can return the existing clip.
+  if(parts)try{await parts.deleteMany({owner,batch})}catch(e){console.warn('[videos] Limpieza de partes pendiente',e.name)}
+  if(active(s) && c.status==='live'){
       try{
         const followers=await User.find({followingBusinesses:s._id,_id:{$ne:req.user.id}}).select('_id').lean();
         if(followers.length) await require('./pushRoute').notifyUsers(followers.map(u=>String(u._id)),{
@@ -181,8 +203,7 @@ router.post('/',auth,member,route(async(req,res)=>{
         });
       }catch(e){ console.warn('[videos] No se pudo notificar a seguidores',e.name); }
     }
-    res.status(201).json(view(c,s,req.user.id));
-  }catch(e){await removeAsset(result.public_id);throw e}
+  res.status(201).json(view(c,s,req.user.id));
 }));
 async function lookup(id){
   if(!valid(id))throw unavailable();
@@ -271,4 +292,5 @@ router.post('/:id/moderate',auth,admin,route(async(req,res)=>{
   res.json({ok:true});
 }));
 module.exports=router;
+
 
