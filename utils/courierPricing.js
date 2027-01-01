@@ -57,7 +57,7 @@ function nextEconomy(state,rows,now=new Date()){
 function marketSignal(rows){
  const ratios=[],pairs=new Set(),orders=new Set(),buyers=new Map(),couriers=new Map();
  for(const row of rows){
-  const buyer=String(row.buyer||''),courier=String(row.courierOwner||''),order=String(row.order||'');
+  const buyer=String(row.buyer||''),courier=String(row.courierOwner||''),order=String(row.order||row._id||'');
   if(!buyer||!courier||!order||buyer===courier||!Number.isFinite(row.marketReference)||row.marketReference<100||!Number.isFinite(row.agreedAmount)||row.agreedAmount<100||row.agreedAmount>500000)continue;
   const pair=buyer+':'+courier;
   if(pairs.has(pair)||orders.has(order)||(buyers.get(buyer)||0)>=2||(couriers.get(courier)||0)>=5)continue;

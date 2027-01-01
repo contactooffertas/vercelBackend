@@ -42,3 +42,29 @@ test('Saving rates never changes the independent availability switch',()=>{
  assert.equal(Object.hasOwn(r.rateUpdate({...r.defaults,enabled:false,autoPricing:true}),'enabled'),false);
  assert.throws(()=>r.rateUpdate({enabled:true}));
 });
+
+test('Calculated fare rejects abusive counteroffers and keeps small negotiation bounded',()=>{
+ assert.deepEqual(r.offerBounds(3000),{min:2550,max:3450});
+ assert.equal(r.counterAmount(3450,3000),3450);assert.equal(r.counterAmount(2550,3000),2550);
+ assert.throws(()=>r.counterAmount(8000,3000),/15%/);assert.throws(()=>r.counterAmount(2500,3000));
+ assert.deepEqual(r.offerBounds(100),{min:100,max:115});assert.equal(r.offerBounds(500000).max,500000);
+});
+test('Signed quote locks price, user, route, package and expiry',()=>{
+ const now=Date.now(),q={amount:3000,marketReference:2800,distanceKm:1.2},key=JSON.stringify([[-60.65,-32.95],[-60.64,-32.94],'small']);
+ const token=r.signQuote('alice',key,q,now);
+ assert.deepEqual(r.readQuote(token,'alice',key,now+1000),q);
+ assert.throws(()=>r.readQuote(token,'bob',key,now));
+ assert.throws(()=>r.readQuote(token,'alice',key+'different',now));
+ assert.throws(()=>r.readQuote(token,'alice',key,now+r.QUOTE_MS));
+ const [payload,sig]=token.split('.');const decoded=JSON.parse(Buffer.from(payload,'base64url'));decoded.estimate.amount=100;
+ assert.throws(()=>r.readQuote(Buffer.from(JSON.stringify(decoded)).toString('base64url')+'.'+sig,'alice',key,now));
+});
+test('Standalone requests have independent unique active locks and rejection removes offers',()=>{
+ const routes=fs.readFileSync(path.join(__dirname,'../routes/courierRoute.js'),'utf8'),models=fs.readFileSync(path.join(__dirname,'../models/courierModels.js'),'utf8');
+ assert.match(models,/job\.index\(\{activeRequester:1\},\{unique:true,sparse:true\}\)/);
+ assert.match(routes,/activeOrder:1,activeRequester:1,pickup:1/);
+ assert.match(routes,/\$pull:\{candidates:p\._id,counteroffers:\{courier:p\._id\}\}/);
+ assert.match(routes,/\$addToSet:\{declined:p\._id\}/);
+ assert.match(routes,/R\.readQuote\(d\.quoteToken,uid,routeKey\(route,size\)\)/);
+ assert.match(routes,/d\.amount!==estimate\.amount/);
+});

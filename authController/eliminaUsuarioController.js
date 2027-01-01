@@ -210,7 +210,7 @@ exports.confirmDeletion = async (req, res) => {
     const {Courier,Evidence,Job,Payment}=require('../models/courierModels');
     const courier=await Courier.findOne({owner:userId}).select('_id status').lean();
     const deliveryParties=[{requester:userId},{buyer:userId},{seller:userId},{courierOwner:userId}];
-    await Job.updateMany({$or:deliveryParties,state:{$in:['open','assigned','picked_up']}},{$set:{state:'cancelled'},$unset:{activeOrder:1,activeCourier:1,pickup:1,destination:1,pickupPoint:1}});
+    await Job.updateMany({$or:deliveryParties,state:{$in:['open','assigned','picked_up']}},{$set:{state:'cancelled'},$unset:{activeOrder:1,activeRequester:1,activeCourier:1,pickup:1,destination:1,pickupPoint:1}});
     await Job.updateMany({$or:deliveryParties},{$unset:{pickup:1,destination:1,pickupPoint:1}});
     await Job.updateMany({requester:userId},{$unset:{requester:1,'review.comment':1,packageDescription:1}});
     await Job.updateMany({buyer:userId},{$unset:{buyer:1}});
