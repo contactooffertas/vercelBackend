@@ -31,8 +31,10 @@ function destinationReference({intent,explicit,group,destination,student,favorit
   const list=g?bySlugs(g.slugs):institutions;
   return {mode:"campuses",label:g?g.name:"Instituciones educativas de Rosario",institutions:list,point:null};
  }
- return null;
+ // Browsing ordinary accommodation does not require an address or GPS.
+ return {mode:"general",label:"Hospedajes en Rosario",institutions:[],point:null};
 }
+function hasDistanceReference(ref){return Boolean(ref?.point||(ref?.mode==="campuses"&&ref.institutions.length));}
 // Mongo expression: spherical distance from a lodging's stored GeoJSON coordinate.
 // Clamp the haversine term against floating-point error. Same radius as distance().
 function distanceExpression(point){
@@ -49,10 +51,11 @@ function referenceStages(filter,ref){
 function annotate(row,ref){
  const coords=row.location?.coordinates;
  if(!Array.isArray(coords)||coords.length!==2||!coords.every(Number.isFinite))return row;
+ if(ref?.mode==="general"||(ref?.mode==="address"&&!ref.institutions.length))return {...row,nearbyInstitutions:[],distanceReference:ref.mode==="address"?ref.label:undefined};
  const referenceInstitutions=ref?.institutions?.length?ref.institutions:institutions;
  const nearest=ranked(coords,referenceInstitutions);
- const educational=ref?.mode==="address"&&!ref.institutions.length?[]:nearest.slice(0,3);
+ const educational=nearest.slice(0,3);
  const named=ref?.mode==="campuses"?nearest[0]?.name:ref?.mode==="institution"||ref?.mode==="address"?ref.label:undefined;
  return {...row,nearbyInstitutions:educational,distanceReference:named};
 }
-module.exports={groups,findGroup,distance,ranked,nearby,destinationReference,referenceStages,annotate};
+module.exports={groups,findGroup,distance,ranked,nearby,destinationReference,hasDistanceReference,referenceStages,annotate};

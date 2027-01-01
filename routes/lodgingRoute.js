@@ -4,7 +4,7 @@ const Category=require("../models/categoryModel"),Lodging=require("../models/lod
 const auth=require("../middleware/authMiddleware");
 const {institutions}=require("../utils/lodgingInstitutions");
 const {parseLodgingQuery,queryClause,sortFor,canSuggest}=require("../utils/lodgingSearch");
-const {groups,destinationReference,referenceStages,annotate}=require("../utils/lodgingDestinations");
+const {groups,destinationReference,hasDistanceReference,referenceStages,annotate}=require("../utils/lodgingDestinations");
 const {ensureCategories}=require("../utils/searchService");
 const {findForbiddenInObject}=require("../utils/contentPolicy");
 const fail=(status,message)=>Object.assign(new Error(message),{status});
@@ -67,8 +67,7 @@ router.get("/",wrap(async(req,res)=>{
  const label=string(req.query.destinationLabel,180);
  if(point&&!label)throw fail(400,"Elegí una dirección de destino");
  const ref=destinationReference({intent,explicit,group,destination:point?{point,label}:null,student,favoritesOnly});
- if(!ref)return res.json({items:[],more:false,institution:null,reference:null,needsDestination:true,alternatives:false,sort:"nearest"});
- const hasDistance=ref.mode!=="saved";
+ const hasDistance=hasDistanceReference(ref);
  let requestedSort=string(req.query.sort,30)||(hasDistance?"nearest":"recommended");
  if(!["recommended","nearest","rating","price"].includes(requestedSort))throw fail(400,"Orden inválido");
  if(requestedSort==="nearest"&&!hasDistance)requestedSort="recommended";

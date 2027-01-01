@@ -1,6 +1,6 @@
 const test=require("node:test"),assert=require("node:assert/strict");
 const {institutions}=require("../utils/lodgingInstitutions");
-const {groups,findGroup,distance,nearby,destinationReference,referenceStages,annotate}=require("../utils/lodgingDestinations");
+const {groups,findGroup,distance,nearby,destinationReference,hasDistanceReference,referenceStages,annotate}=require("../utils/lodgingDestinations");
 const {parseLodgingQuery,queryClause}=require("../utils/lodgingSearch");
 const med=institutions.find(i=>i.slug==="medicina-unr"),od=institutions.find(i=>i.slug==="odontologia-unr");
 const point=[med.lng,med.lat],make=(input)=>destinationReference({intent:parseLodgingQuery(""),student:true,...input});
@@ -27,12 +27,15 @@ test("arbitrary selected address has priority and no maximum lodging distance",(
  assert.deepEqual(stage.$geoNear.query,filter);assert.equal(stage.$geoNear.maxDistance,undefined);
  assert.equal(stage.$geoNear.distanceField,"distanceMeters");
 });
-test("work and stays waits for an explicitly selected point; favorites remain independently accessible",()=>{
- assert.equal(make({student:false}),null);
- assert.equal(make({student:false,intent:parseLodgingQuery("UNR")}),null);
+test("general stays browse immediately without GPS; selected destination orders by distance; favorites independently accessible",()=>{
+ const general=make({student:false});
+ assert.equal(general.mode,"general");assert.equal(general.point,null);assert.equal(hasDistanceReference(general),false);
+ assert.deepEqual(referenceStages({active:true},general),[{$match:{active:true}}]);
+ assert.deepEqual(annotate({location:{coordinates:point}},general).nearbyInstitutions,[]);
+ assert.equal(make({student:false,intent:parseLodgingQuery("UNR")}).mode,"general");
  const ref=make({student:false,destination:{point,label:"Lugar de trabajo"}});
- assert.equal(ref.mode,"address");assert.equal(ref.institutions.length,0);assert.deepEqual(ref.point,point);
- assert.equal(make({student:false,favoritesOnly:true}).mode,"saved");
+ assert.equal(ref.mode,"address");assert.equal(ref.institutions.length,0);assert.deepEqual(ref.point,point);assert.equal(hasDistanceReference(ref),true);
+ const saved=make({student:false,favoritesOnly:true});assert.equal(saved.mode,"saved");assert.equal(hasDistanceReference(saved),false);
 });
 test("campus search orders by minimum distance across its faculties and card carries its own nearest name",()=>{
  const ref=make({group:groups[0]});const stages=referenceStages({active:true},ref);
