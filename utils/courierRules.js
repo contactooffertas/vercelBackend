@@ -29,10 +29,10 @@ function estimate(a,b,size,rates=defaults,supply=0,demand=0,marketFactor=1){
  return {...priceForRoute(distance,duration,size,rates,supply,demand,marketFactor),method:'estimated-route',straightLineKm:Math.round(straight*100)/100};
 }
 function amount(v){if(typeof v!=='number'||!Number.isSafeInteger(v)||v<100||v>500000)throw fail(400,'Ingresá un monto válido en pesos.');return v;}
-// The initial offer is the server quote. A counteroffer may vary at most 15%.
-const COUNTER_PERCENT=15,QUOTE_MS=5*60000;
-function offerBounds(estimate){const base=amount(estimate);return {min:Math.max(100,Math.ceil(base*(100-COUNTER_PERCENT)/100)),max:Math.min(500000,Math.floor(base*(100+COUNTER_PERCENT)/100))};}
-function counterAmount(value,estimate){const v=amount(value),bounds=offerBounds(estimate);if(v<bounds.min||v>bounds.max)throw fail(400,'La propuesta debe quedar dentro del ±15% del precio calculado.');return v;}
+// The initial offer is the server quote, fixed for the entire dispatch.
+const OFFER_WINDOW=30000,MAX_OFFERS=8,QUOTE_MS=5*60000;
+function activeOffer(now=new Date()){return {...jobOpen(now),offerUntil:{$gt:now}};}
+function offerDeadline(now=new Date(),expiresAt){return new Date(Math.min(+now+OFFER_WINDOW,+new Date(expiresAt)));}
 function signQuote(uid,route,estimate,now=Date.now()){
  const payload=Buffer.from(JSON.stringify({uid:String(uid),route:fingerprint("quote-route-v1",route),estimate,expires:now+QUOTE_MS})).toString('base64url');
  return payload+'.'+fingerprint('quote-v1',payload);
@@ -76,4 +76,4 @@ const jobOpen=(now=new Date())=>({state:'open',expiresAt:{$gt:now}});
 function canSeeAddress(job,uid){return String(job.requester)===String(uid)||(['assigned','picked_up','delivered'].includes(job.state)&&String(job.courierOwner)===String(uid));}
 function cleanPostal(v){return text(v,5,200);}
 function monthEnd(date,now=new Date()){const d=new Date(Math.max(+new Date(date||0),+now));return new Date(+d+30*DAY);}
-module.exports={COUNTER_PERCENT,QUOTE_MS,offerBounds,counterAmount,signQuote,readQuote,paymentStatus,availabilityState,rateUpdate,reputation,LEVELS,seriousPending,FEE,TERMS,DAY,PRESENCE,RADIUS,OFFER_MS,defaults,pricingConfig,validateSize,validateParcel,parcelLimits,priceForRoute,fail,text,point,km,estimate,amount,normalizeDni,normalizePlate,fingerprint,seal,unseal,proofKinds,eligible,jobOpen,canSeeAddress,cleanPostal,monthEnd};
+module.exports={OFFER_WINDOW,MAX_OFFERS,QUOTE_MS,activeOffer,offerDeadline,signQuote,readQuote,paymentStatus,availabilityState,rateUpdate,reputation,LEVELS,seriousPending,FEE,TERMS,DAY,PRESENCE,RADIUS,OFFER_MS,defaults,pricingConfig,validateSize,validateParcel,parcelLimits,priceForRoute,fail,text,point,km,estimate,amount,normalizeDni,normalizePlate,fingerprint,seal,unseal,proofKinds,eligible,jobOpen,canSeeAddress,cleanPostal,monthEnd};
