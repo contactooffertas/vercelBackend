@@ -29,3 +29,16 @@ test('Lifecycle guards the persistent fingerprint and admin list does not decryp
  assert.match(routes,/account\.role==='admin'/);assert.match(routes,/router\.get\('\/admin\/pricing'/);assert.match(routes,/registrationNotice\(p\)/);assert.match(routes,/available:true,availabilityToken:d\.token/);
  assert.match(lifecycle,/reasons\.activeTrip/);assert.match(lifecycle,/!adminId&&reasons\.seriousReport/);assert.match(lifecycle,/status:'removed'/);assert.match(lifecycle,/identity:1,phone:1/);assert.doesNotMatch(lifecycle,/dniHash:1|plateHash:1/);
 });
+
+test('Availability distinguishes missing fee, overdue fee, document expiry and global switch',()=>{
+ const now=new Date('2026-12-31T12:00:00Z'),future=new Date(+now+1000),past=new Date(+now-1000),p={status:'approved',shareIdentity:true,termsVersion:r.TERMS,paidUntil:future,approvedUntil:future,lastSeen:now,available:true};
+ assert.equal(r.paymentStatus({},now),'unpaid');assert.equal(r.paymentStatus({paidUntil:past},now),'overdue');assert.equal(r.paymentStatus(p,now),'current');
+ assert.equal(r.availabilityState(p,true,now).active,true);
+ assert.equal(r.availabilityState(p,false,now).canActivate,false);
+ for(const change of [{paidUntil:past},{approvedUntil:past},{shareIdentity:false},{status:'pending'}])assert.equal(r.availabilityState({...p,...change},true,now).canActivate,false);
+ assert.equal(r.availabilityState({...p,lastSeen:new Date(+now-r.PRESENCE)},true,now).active,false);
+});
+test('Saving rates never changes the independent availability switch',()=>{
+ assert.equal(Object.hasOwn(r.rateUpdate({...r.defaults,enabled:false,autoPricing:true}),'enabled'),false);
+ assert.throws(()=>r.rateUpdate({enabled:true}));
+});
