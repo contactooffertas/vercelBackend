@@ -2,7 +2,7 @@
 const router=require('express').Router(),mongoose=require('mongoose'),crypto=require('node:crypto');
 const auth=require('../middleware/authMiddleware'),User=require('../models/userModel'),Business=require('../models/businessModel'),Cart=require('../models/cartModel'),Order=require('../models/orderModel');
 const {Courier,Evidence,Job,Config,PriceState,Payment,Incident,DeliveryProof}=require('../models/courierModels'),N=require('../models/notificationModel'),R=require('../utils/courierRules'),V=require('../utils/lodgingVerification');
-const lifecycle=require('../utils/courierLifecycle');
+const lifecycle=require('../utils/courierLifecycle'),T=require('../utils/courierTracking');
 const P=require('../utils/courierPricing'),{roadRoute}=require('../utils/courierRouting');
 const {isAdminCommerceId,accountFilter}=require('../utils/adminCommerce'),{take}=require('../trafficGuard');
 const upload=require('multer')({storage:require('multer').memoryStorage(),limits:{fileSize:V.maxBytes,files:1,fields:0,parts:2}}).single('proof');
@@ -77,7 +77,8 @@ router.get('/mine',wrap(async(req,res,uid)=>{
 router.get('/profile/:courier',wrap(async(req,res,uid)=>{
  const pid=id(req.params.courier),[p]=await Courier.aggregate([{$match:{_id:pid,status:'approved',approvedUntil:{$gt:new Date()}}},...ratingStages]).option({maxTimeMS:5000});
  if(!p||!await User.exists({_id:p.owner,verified:true,blocked:{$ne:true},role:{$ne:'admin'}}))throw R.fail(404,'Perfil no disponible.');
- res.json(publicProfile(p));
+ const reviews=await Job.find({courier:pid,state:'delivered','review.createdAt':{$exists:true}}).select('review -_id').sort({'review.createdAt':-1}).limit(20).lean();
+ res.json({...publicProfile(p),reviews:reviews.map(x=>x.review)});
 }));
 router.patch('/profile',wrap(async(req,res,uid)=>{
  const p=await own(uid);if(!['draft','rejected','approved'].includes(p.status))throw R.fail(409,'El perfil no está editable.');
@@ -168,7 +169,8 @@ router.post('/quote',wrap(async(req,res,uid)=>{
  res.json({...estimate,quoteToken:R.signQuote(uid,routeKey(route,size),estimate),pickup:route.pickup,count:result.count,items:result.items.map(publicProfile)});
 }));
 router.post('/pickup',wrap(async(req,res,uid)=>{const {business,order}=await businessFor(req,uid);if(!order||!['pending','confirmed'].includes(order.status))throw R.fail(409,'El pedido ya no permite definir el retiro.');await Job.init();const session=await mongoose.startSession();try{await session.withTransaction(async()=>{if(await Job.exists({activeOrder:order._id}).session(session))throw R.fail(409,'Ya existe un viaje para este pedido.');const r=await Order.updateOne({_id:order._id,status:{$in:['pending','confirmed']}},{$set:{deliveryMode:'local_pickup'}},{session});if(!r.matchedCount)throw R.fail(409,'El pedido cambió de estado.');});}finally{await session.endSession();}await notice([order.user,business.owner],'Retiro en local','Se eligió retirar el pedido directamente en el comercio.','pickup-choice-'+order._id,'/cadeteria');res.json({ok:true});}));
-const releaseOpen={activeOrder:1,activeRequester:1,offerUntil:1,pickup:1,destination:1,pickupPoint:1};
+const releaseOpen={...T.clear,activeOrder:1,activeRequester:1,offerUntil:1,pickup:1,destination:1,pickupPoint:1};
+const trackingUrl=j=>'/cadeteria/viaje/'+j._id;
 const jobUrl=j=>'/cadeteria?viaje='+j._id+'#mis-viajes';
 function pickupDistance(p,coords){
  if(Number.isFinite(p?.meters)&&p.meters>=0)return Math.round(p.meters/10)/100;
@@ -245,7 +247,7 @@ router.post('/jobs/:id/retry',wrap(async(req,res,uid)=>{
  if((j.offerRound||0)>=R.MAX_OFFERS-1)throw R.fail(409,'Se agotaron los intentos. Cancelá y creá otra solicitud.');
  const result=await advanceOffer(j,{force:true});if(result.job?.offerUntil)scheduleDispatch(result.job);res.json({count:result.count});
 }));
-function jobSummary(j,uid,p){const isRequester=same(j.requester,uid),isCourier=same(j.courierOwner,uid),isParty=isRequester||isCourier;const value={_id:String(j._id),order:j.order?String(j.order):null,candidateCount:j.candidates?.length||0,queuedCount:j.queue?.length||0,declinedCount:j.declined?.length||0,offerRound:j.offerRound||0,offerUntil:j.offerUntil||null,deliveryReportedAt:j.deliveryReportedAt||null,state:j.state==='open'&&new Date(j.expiresAt)<=new Date()?'expired':j.state,businessName:j.businessName,area:j.destinationArea,size:j.size,packageDescription:j.packageDescription,distanceKm:j.distanceKm,durationMinutes:j.durationMinutes,quoteMethod:j.quoteMethod,estimate:j.estimate,offeredAmount:j.offeredAmount,agreedAmount:j.agreedAmount,expiresAt:j.expiresAt,isRequester,isCourier,counteroffers:[],review:j.review,reported:!!j.report?.createdAt,canHide:[j.requester,j.buyer,j.seller,j.courierOwner].some(x=>same(x,uid))&&['cancelled','delivered'].includes(j.state)};if(!isParty&&p&&j.state==='open'&&new Date(j.expiresAt)>new Date()&&(j.candidates||[]).some(x=>same(x,p._id))){
+function jobSummary(j,uid,p){const isRequester=same(j.requester,uid),isCourier=same(j.courierOwner,uid),isParty=isRequester||isCourier;const value={_id:String(j._id),order:j.order?String(j.order):null,candidateCount:j.candidates?.length||0,queuedCount:j.queue?.length||0,declinedCount:j.declined?.length||0,offerRound:j.offerRound||0,offerUntil:j.offerUntil||null,deliveryReportedAt:j.deliveryReportedAt||null,state:j.state==='open'&&new Date(j.expiresAt)<=new Date()?'expired':j.state,businessName:j.businessName,area:j.destinationArea,size:j.size,packageDescription:j.packageDescription,distanceKm:j.distanceKm,durationMinutes:j.durationMinutes,quoteMethod:j.quoteMethod,estimate:j.estimate,offeredAmount:j.offeredAmount,agreedAmount:j.agreedAmount,expiresAt:j.expiresAt,isRequester,isCourier,counteroffers:[],review:j.review,senderReview:j.senderReview,reported:!!j.report?.createdAt,canHide:[j.requester,j.buyer,j.seller,j.courierOwner].some(x=>same(x,uid))&&['cancelled','delivered'].includes(j.state)};if(!isParty&&p&&j.state==='open'&&new Date(j.expiresAt)>new Date()&&(j.candidates||[]).some(x=>same(x,p._id))){
   value.canRespond=true;const distance=pickupDistance(p,j.pickupPoint?.coordinates);if(R.availabilityState(p,true).active&&j.pickup&&distance!==null&&distance<=(j.offerRadius||R.RADIUS)){value.pickup=R.unseal(j.pickup,String(j._id)+':pickup').toString();value.pickupDistanceKm=distance;}
  }if(isParty&&['open','assigned','picked_up'].includes(j.state)&&R.canSeeAddress(j,uid)&&j.destination&&j.pickup){value.pickup=R.unseal(j.pickup,String(j._id)+':pickup').toString();value.destination=JSON.parse(R.unseal(j.destination,String(j._id)+':destination').toString()).address;}return value;}
 router.get('/jobs',wrap(async(req,res,uid)=>{
@@ -279,7 +281,7 @@ router.post('/jobs/:id/respond',wrap(async(req,res,uid)=>{
  }
  if(req.body?.action!=='accept')throw R.fail(400,'Solo se puede aceptar o rechazar el importe calculado.');
  await requireService();if(!await Courier.exists({_id:p._id,...R.eligible()})||await Job.exists({activeCourier:p._id}))throw R.fail(409,'Activá tu disponibilidad y finalizá cualquier viaje activo antes de aceptar.');
- const a=await assign(j._id,p._id);const others=await Courier.find({_id:{$in:(a.candidates||[]).filter(x=>!same(x,p._id))}}).select('owner').lean();await notice(others.map(x=>x.owner),'Viaje ya asignado','Otro cadete aceptó primero. La solicitud se cerró para los demás.','taken-'+a._id+'-'+a.offerRound,jobUrl(a)).catch(()=>{});await notice([a.requester,a.buyer,a.seller,a.courierOwner],'Cadete asignado','El viaje fue aceptado al precio calculado. Revisá los datos del retiro.','assigned-'+a._id+'-'+(+new Date(a.assignedAt)),jobUrl(a)).catch(()=>{});res.json({ok:true});
+ const a=await assign(j._id,p._id);const others=await Courier.find({_id:{$in:(a.candidates||[]).filter(x=>!same(x,p._id))}}).select('owner').lean();await notice(others.map(x=>x.owner),'Viaje ya asignado','Otro cadete aceptó primero. La solicitud se cerró para los demás.','taken-'+a._id+'-'+a.offerRound,jobUrl(a)).catch(()=>{});await notice([a.requester,a.buyer,a.seller,a.courierOwner],'Cadete asignado','El viaje fue aceptado al precio calculado. Abrí el mapa para seguir el recorrido.','assigned-'+a._id+'-'+(+new Date(a.assignedAt)),trackingUrl(a)).catch(()=>{});res.json({ok:true});
 }));
 router.post('/jobs/:id/choose',wrap(async()=>{throw R.fail(409,'Ya no se admiten contrapropuestas. Solicitá un envío al precio calculado.');}));
 router.post('/jobs/:id/status',wrap(async(req,res,uid)=>{
@@ -287,17 +289,17 @@ router.post('/jobs/:id/status',wrap(async(req,res,uid)=>{
  if(action==='courier-cancel'){
   const now=new Date(),j=await Job.findOne({_id:jid,courierOwner:uid,state:'assigned'}).lean();
   if(!j)throw R.fail(409,'No se puede cancelar después de retirar el paquete.');
-  const reopened=await Job.findOneAndUpdate({_id:jid,courierOwner:uid,state:'assigned',courier:j.courier},{$set:{state:'open',offerUntil:now,expiresAt:new Date(+now+R.OFFER_MS),candidates:[],offerRound:0},$addToSet:{declined:j.courier},$unset:{activeCourier:1,courier:1,courierOwner:1,agreedAmount:1,assignedAt:1}},{new:true}).lean();
+  const reopened=await Job.findOneAndUpdate({_id:jid,courierOwner:uid,state:'assigned',courier:j.courier},{$set:{state:'open',offerUntil:now,expiresAt:new Date(+now+R.OFFER_MS),candidates:[],offerRound:0},$addToSet:{declined:j.courier},$unset:{activeCourier:1,courier:1,courierOwner:1,agreedAmount:1,assignedAt:1,...T.clear}},{new:true}).lean();
   if(!reopened)throw R.fail(409,'No se puede cancelar después de retirar el paquete.');
   const result=await advanceOffer(reopened,{force:true});if(result.job?.offerUntil)scheduleDispatch(result.job);
   await notice([j.requester,j.buyer,j.seller],'Cadete canceló antes del retiro','Buscamos otro cadete para tu envío.','courier-cancel-'+jid+'-'+j.courier,jobUrl(j)).catch(()=>{});return res.json({ok:true});
  }
  if(action==='cancel'){filter={_id:jid,requester:uid,state:{$in:['open','assigned']}};update={$set:{state:'cancelled'},$unset:{...releaseOpen,activeCourier:1}};title='Solicitud cancelada';}
- else if(action==='pickup'){if(!await Courier.exists({owner:uid,status:'approved'}))throw R.fail(403,'Identidad suspendida. Contactá administración.');filter={_id:jid,courierOwner:uid,state:'assigned'};update={$set:{state:'picked_up',pickedUpAt:new Date()}};title='¡El paquete salió!';}
- else if(action==='delivered'){filter={_id:jid,requester:uid,state:'delivery_reported'};update={$set:{state:'delivered',deliveredAt:new Date()},$unset:{activeRequester:1,activeCourier:1,destination:1,pickup:1,pickupPoint:1}};title='Entrega confirmada por el solicitante';}
+ else if(action==='pickup'){if(!await Courier.exists({owner:uid,status:'approved'}))throw R.fail(403,'Identidad suspendida. Contactá administración.');filter={_id:jid,courierOwner:uid,state:'assigned'};update={$set:{state:'picked_up',pickedUpAt:new Date()},$unset:{tracking:1,trackingAt:1}};title='¡El paquete salió!';}
+ else if(action==='delivered'){filter={_id:jid,requester:uid,state:'delivery_reported'};update={$set:{state:'delivered',deliveredAt:new Date()},$unset:{activeRequester:1,activeCourier:1,destination:1,pickup:1,pickupPoint:1,...T.clear}};title='Entrega confirmada por el solicitante';}
  else throw R.fail(400,'Estado inválido.');
  const j=await Job.findOneAndUpdate(filter,update,{new:true}).lean();if(!j)throw R.fail(409,'No podés hacer ese cambio. Después del retiro no se permite cancelar.');
- await notice([j.requester,j.courierOwner,j.buyer,j.seller],title,'Revisá el estado en Mis solicitudes y viajes.','state-'+j._id+'-'+action,jobUrl(j)).catch(()=>{});res.json({ok:true});
+ await notice([j.requester,j.courierOwner,j.buyer,j.seller],title,'Revisá el estado en Mis solicitudes y viajes.','state-'+j._id+'-'+action,trackingUrl(j)).catch(()=>{});res.json({ok:true});
 }));
 router.post('/jobs/:id/hide',wrap(async(req,res,uid)=>{
  const j=await Job.findOneAndUpdate({_id:id(req.params.id),state:{$in:['cancelled','delivered']},$or:[{requester:uid},{buyer:uid},{seller:uid},{courierOwner:uid}]},{$addToSet:{hiddenFor:uid}},{new:true}).select('_id').lean();
@@ -310,17 +312,66 @@ router.post('/jobs/:id/proof',wrap(async(req,res,uid)=>{
  const f=req.file,photo=f&&V.normalizePhoto(f.buffer,f.mimetype);if(!photo)throw R.fail(400,'Adjuntá una foto JPG válida del paquete entregado.');
  await DeliveryProof.init();const session=await mongoose.startSession();let saved;
  try{await session.withTransaction(async()=>{
-  saved=await Job.findOneAndUpdate({_id:jid,courierOwner:uid,state:'picked_up'},{$set:{state:'delivery_reported',deliveryReportedAt:new Date()},$unset:{activeCourier:1,activeRequester:1,pickup:1,destination:1,pickupPoint:1}},{new:true,session}).lean();if(!saved)throw R.fail(409,'La entrega ya cambió de estado.');
+  saved=await Job.findOneAndUpdate({_id:jid,courierOwner:uid,state:'picked_up'},{$set:{state:'delivery_reported',deliveryReportedAt:new Date()},$unset:{activeCourier:1,activeRequester:1,pickup:1,destination:1,pickupPoint:1,...T.clear}},{new:true,session}).lean();if(!saved)throw R.fail(409,'La entrega ya cambió de estado.');
   await DeliveryProof.create([{job:jid,...R.seal(photo,String(jid)+':delivery'),expiresAt:new Date(Date.now()+30*R.DAY)}],{session});
  });}finally{await session.endSession();}
- await notice([saved.requester,saved.buyer,saved.seller],'Entrega realizada · comprobante disponible','El cadete registró la entrega con una foto. Revisá la constancia y confirmá la recepción.','proof-'+jid,jobUrl(saved)).catch(()=>{});res.json({ok:true});
+ await notice([saved.requester,saved.buyer,saved.seller],'Entrega realizada · comprobante disponible','El cadete registró la entrega con una foto. Revisá la constancia y confirmá la recepción.','proof-'+jid,trackingUrl(saved)).catch(()=>{});res.json({ok:true});
 }));
 router.get('/jobs/:id/proof',wrap(async(req,res,uid)=>{
  const jid=id(req.params.id);if(!await Job.exists({_id:jid,state:{$in:['delivery_reported','delivered']},$or:[{requester:uid},{courierOwner:uid},{buyer:uid},{seller:uid}]}))throw R.fail(404,'Constancia no disponible.');
  const proof=await DeliveryProof.findOne({job:jid,expiresAt:{$gt:new Date()}}).lean();if(!proof)throw R.fail(404,'Constancia no disponible o vencida.');
  res.set('Content-Type','image/jpeg').set('X-Content-Type-Options','nosniff').send(R.unseal(proof,String(jid)+':delivery'));
 }));
-router.post('/jobs/:id/review',wrap(async(req,res,uid)=>{const rating=req.body.rating;if(!Number.isInteger(rating)||rating<1||rating>5)throw R.fail(400,'Elegí de 1 a 5 estrellas.');const comment=typeof req.body.comment==='string'?req.body.comment.trim().slice(0,300):'';const j=await Job.findOneAndUpdate({_id:id(req.params.id),requester:uid,state:'delivered',courierOwner:{$ne:uid},'review.createdAt':{$exists:false}},{$set:{review:{rating,comment,createdAt:new Date()}}},{new:true}).lean();if(!j)throw R.fail(409,'Solo una reseña por entrega confirmada.');await notice([j.courierOwner],'Nueva valoración de cadetería','Recibiste una calificación por una entrega confirmada.','rating-'+j._id,'/cadeteria').catch(()=>{});res.json({ok:true});}));
+async function senderReputation(uid){
+ const filter={requester:uid,state:'delivered','senderReview.rating':{$gte:1,$lte:5}};
+ const [rows,reviews]=await Promise.all([Job.aggregate([{$match:filter},{$group:{_id:null,rating:{$avg:'$senderReview.rating'},reviewCount:{$sum:1}}}]).option({maxTimeMS:5000}),Job.find(filter).select('senderReview -_id').sort({'senderReview.createdAt':-1}).limit(20).lean()]);
+ return {rating:rows[0]?.rating||0,reviewCount:rows[0]?.reviewCount||0,reviews:reviews.map(x=>x.senderReview)};
+}
+router.get('/sender-reputation',wrap(async(req,res,uid)=>res.json(await senderReputation(uid))));
+router.get('/jobs/:id/sender-reputation',wrap(async(req,res,uid)=>{
+ const p=await Courier.findOne({owner:uid,status:'approved'}).select('_id').lean();
+ const j=await Job.findOne({_id:id(req.params.id),$or:[{courierOwner:uid},...(p?[{candidates:p._id,...R.jobOpen()}]:[])]}).select('requester').lean();
+ if(!j)throw R.fail(404,'Reputación no disponible.');res.json(await senderReputation(j.requester));
+}));
+router.get('/jobs/:id/tracking',wrap(async(req,res,uid)=>{
+ const j=await Job.findOne({_id:id(req.params.id),...T.filter(uid)}).select('+pickup +destination +tracking').lean();if(!j)throw R.fail(404,'Viaje no disponible.');
+ const job=jobSummary(j,uid,null),points=T.endpoints(j),data=points&&T.read(j);
+ const live=!!data&&data.phase===T.phase(j)&&T.fresh(j.trackingAt);
+ const courier=j.courier?await Courier.findById(j.courier).select('displayName vehicle publicId').lean():null;
+ res.json({job,points:points||null,courier:courier?{name:courier.displayName,vehicle:courier.vehicle,publicId:courier.publicId}:null,location:live?{coords:data.coords,accuracy:data.accuracy,at:j.trackingAt,route:data.route||null}:null,lastUpdate:points?j.trackingAt||null:null,near:live?T.near(data.coords,points[T.phase(j)==='pickup'?'pickup':'destination'],data.accuracy):false});
+}));
+router.post('/jobs/:id/tracking',wrap(async(req,res,uid)=>{
+ if(req.body?.consent!==true)throw R.fail(400,'Activá el seguimiento del viaje.');
+ const jid=id(req.params.id),now=new Date(),sample=T.sample(req.body);
+ const j=await Job.findOne({_id:jid,courierOwner:uid,state:{$in:T.ACTIVE}}).select('+pickup +destination +tracking').lean();
+ if(!j)throw R.fail(409,'El seguimiento terminó o no te corresponde.');
+ if(req.body.phase!==T.phase(j))throw R.fail(409,'El viaje cambió de etapa. Actualizá el mapa.');
+ if(!await Courier.exists({_id:j.courier,owner:uid,status:'approved'}))throw R.fail(403,'Identidad suspendida. Contactá administración.');
+ if(j.trackingAt&&+now-+new Date(j.trackingAt)<T.INTERVAL_MS)return res.json({ok:true});
+ const points=T.endpoints(j);if(!points)throw R.fail(409,'No hay coordenadas del viaje.');
+ const phase=T.phase(j),target=points[phase==='pickup'?'pickup':'destination'],old=T.read(j);let route=old?.phase===phase?old.route:null,routeCheckedAt=old?.phase===phase?old.routeCheckedAt:0;
+ // Only one location sample is retained. Recalculate at most once per 90s and only when moving.
+ if(!routeCheckedAt||(+now-routeCheckedAt>=90000&&(!route||R.km(route.origin,sample.coords)>=.15))){
+  const p=await Courier.findById(j.courier).select('vehicle').lean();
+  const result=await roadRoute(sample.coords,target,{geometry:true,vehicle:p?.vehicle});
+  route=result?.coordinates?{coordinates:result.coordinates,distanceKm:result.distanceKm,durationMinutes:result.durationMinutes,origin:sample.coords}:null;routeCheckedAt=+now;
+ }
+ const nearField=phase==='pickup'?'nearPickupAt':'nearDeliveryAt';
+ const saved=await Job.findOneAndUpdate({_id:jid,courierOwner:uid,state:j.state,assignedAt:j.assignedAt,$or:[{trackingAt:{$exists:false}},{trackingAt:{$lte:new Date(+now-T.INTERVAL_MS)}}]},{$set:{tracking:R.seal(Buffer.from(JSON.stringify({...sample,phase,route,routeCheckedAt})),String(jid)+':tracking'),trackingAt:now}},{new:true}).select('requester buyer seller state assignedAt nearPickupAt nearDeliveryAt').lean();
+ if(!saved)return res.json({ok:true});
+ if(!saved[nearField]&&T.near(sample.coords,target,sample.accuracy)){
+  await notice([saved.requester,saved.buyer,saved.seller],phase==='pickup'?'El cadete está cerca del retiro':'¡Tu paquete está cerca!',phase==='pickup'?'Prepará el paquete. El cadete se encuentra a unos 300 metros o menos.':'El cadete está a unos 300 metros o menos del destino. Abrí el seguimiento.','near-'+jid+'-'+phase+'-'+(+new Date(j.assignedAt)),trackingUrl(j)).then(()=>Job.updateOne({_id:jid,state:j.state,assignedAt:j.assignedAt},{ $set:{[nearField]:now}})).catch(()=>{});
+ }
+ res.json({ok:true});
+}));
+router.post('/jobs/:id/review',wrap(async(req,res,uid)=>{
+ const rating=req.body.rating;if(!Number.isInteger(rating)||rating<1||rating>5)throw R.fail(400,'Elegí de 1 a 5 estrellas.');const comment=T.comment(req.body.comment);
+ const jid=id(req.params.id),existing=await Job.findOne({_id:jid,state:'delivered',$or:[{requester:uid},{courierOwner:uid}]}).select('requester courierOwner').lean();
+ if(!existing||!existing.courierOwner||same(existing.requester,existing.courierOwner))throw R.fail(409,'Solo las partes de una entrega confirmada pueden calificar.');
+ const sender=same(existing.requester,uid),field=sender?'review':'senderReview';
+ const j=await Job.findOneAndUpdate({_id:jid,state:'delivered',[sender?'requester':'courierOwner']:uid,[field+'.createdAt']:{$exists:false}},{$set:{[field]:{rating,comment,createdAt:new Date()}}},{new:true}).lean();
+ if(!j)throw R.fail(409,'Solo una reseña por entrega confirmada.');await notice([sender?j.courierOwner:j.requester],'Nueva valoración de cadetería','Recibiste una calificación por una entrega confirmada.','rating-'+jid+'-'+field,trackingUrl(j)).catch(()=>{});res.json({ok:true});
+}));
 router.post('/jobs/:id/report',wrap(async(req,res,uid)=>{
  const reason=R.text(req.body.reason,5,400),severity=req.body.severity==='standard'?'standard':'serious',jid=id(req.params.id);
  const session=await mongoose.startSession();let j;

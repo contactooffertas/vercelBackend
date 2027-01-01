@@ -212,12 +212,12 @@ exports.confirmDeletion = async (req, res) => {
     const deliveryParties=[{requester:userId},{buyer:userId},{seller:userId},{courierOwner:userId}];
     const deliveryIds=await Job.find({$or:deliveryParties}).distinct('_id');
     await DeliveryProof.deleteMany({job:{$in:deliveryIds}});
-    await Job.updateMany({$or:deliveryParties,state:{$in:['open','assigned','picked_up']}},{$set:{state:'cancelled'},$unset:{activeOrder:1,activeRequester:1,activeCourier:1,offerUntil:1,pickup:1,destination:1,pickupPoint:1}});
-    await Job.updateMany({$or:deliveryParties},{$unset:{pickup:1,destination:1,pickupPoint:1}});
-    await Job.updateMany({requester:userId},{$unset:{requester:1,'review.comment':1,packageDescription:1}});
+    await Job.updateMany({$or:deliveryParties,state:{$in:['open','assigned','picked_up']}},{$set:{state:'cancelled'},$unset:{activeOrder:1,activeRequester:1,activeCourier:1,offerUntil:1,pickup:1,destination:1,pickupPoint:1,tracking:1,trackingAt:1,nearPickupAt:1,nearDeliveryAt:1}});
+    await Job.updateMany({$or:deliveryParties},{$unset:{pickup:1,destination:1,pickupPoint:1,tracking:1,trackingAt:1,nearPickupAt:1,nearDeliveryAt:1}});
+    await Job.updateMany({requester:userId},{$unset:{requester:1,'review.comment':1,senderReview:1,packageDescription:1}});
     await Job.updateMany({buyer:userId},{$unset:{buyer:1}});
     await Job.updateMany({seller:userId},{$unset:{seller:1}});
-    await Job.updateMany({courierOwner:userId},{$unset:{courierOwner:1}});
+    await Job.updateMany({courierOwner:userId},{$unset:{courierOwner:1,'senderReview.comment':1}});
     if(courier){
       await Evidence.deleteMany({courier:courier._id});
       await Payment.deleteMany({courier:courier._id});
