@@ -1,5 +1,6 @@
 // Parse search intent independently of publication/verification eligibility.
 const {institutions,fold,matchInstitution}=require("./lodgingInstitutions");
+const {findGroup}=require("./lodgingDestinations");
 const normalized=value=>fold(value).replace(/[^a-z0-9]+/g," ").trim();
 const escapeRegex=value=>value.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
 const types=[
@@ -13,6 +14,8 @@ function parseLodgingQuery(query){
  let term=normalized(query);
  let institution=matchInstitution(query)||institutions.find(i=>[i.name,i.slug,...i.aliases].some(v=>normalized(v)===term));
  let generalUNR=false;
+ const directGroup=findGroup(query);
+ if(directGroup)return {institution:null,group:directGroup,generalUNR:directGroup.slug==="unr",term:"",type:null};
  if(institution)return {institution,generalUNR,term:"",type:null};
  // A faculty mentioned after a proximity phrase is the reference, not a property-name filter.
  const vicinity=term.match(/^(.*?)\b(?:cerca de|cerca del|cerca a|proximo a|proxima a)\s+(.*)$/);
@@ -20,6 +23,7 @@ function parseLodgingQuery(query){
   const destination=vicinity[2].replace(/^(?:la |el |de la )/,"");
   institution=institutions.find(i=>[i.name,i.slug,...i.aliases].some(v=>normalized(v)===destination));
   if(institution)term=vicinity[1].trim();
+  else {const group=findGroup(destination);if(group){const prefix=vicinity[1].trim();return {...parseLodgingQuery(prefix),institution:null,group,generalUNR:group.slug==="unr"};}}
  }
  if(!institution){
   const group=term.match(/^(?:(.*?)\s+)?(?:unr|universidad nacional de rosario)$/);
@@ -42,19 +46,11 @@ function queryClause(intent,allowedSlugs){
  const words=intent.term.split(" ").filter(Boolean);
  return {$and:words.map(word=>({searchText:{$regex:escapeRegex(word)}}))};
 }
-function chooseReference(intent,explicit,coords){
- // A specific faculty takes precedence unless the user explicitly chose another.
- const institution=explicit||intent.institution||(!coords&&intent.generalUNR?institutions.find(i=>i.slug==="siberia"):null);
- return {institution:institution||null,point:institution?[institution.lng,institution.lat]:coords||null};
-}
 function sortFor(sort,point,alternatives=false){
  if(alternatives)return point?"nearest":"recommended";
  return sort;
 }
-function searchStages(filter,point){
- return point?[{$geoNear:{near:{type:"Point",coordinates:point},key:"location",distanceField:"distanceMeters",spherical:true,query:filter}}]:[{$match:filter}];
-}
 function canSuggest({favoritesOnly,hasFilters,page,rows}){
  return !favoritesOnly&&hasFilters&&page===0&&rows.length===0;
 }
-module.exports={parseLodgingQuery,queryClause,chooseReference,sortFor,searchStages,canSuggest};
+module.exports={parseLodgingQuery,queryClause,sortFor,canSuggest};

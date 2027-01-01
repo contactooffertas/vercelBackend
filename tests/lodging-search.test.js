@@ -1,20 +1,23 @@
 const test=require("node:test"),assert=require("node:assert/strict");
-const {parseLodgingQuery,queryClause,chooseReference,sortFor,searchStages,canSuggest}=require("../utils/lodgingSearch");
+const {parseLodgingQuery,queryClause,sortFor,canSuggest}=require("../utils/lodgingSearch");
+const {destinationReference,referenceStages}=require("../utils/lodgingDestinations");
 const {publicFilter}=require("../utils/lodgingVerification");
 const {institutions,subcategories}=require("../utils/lodgingInstitutions");
 const slugs=subcategories.map(s=>s.slug);
 test("UNR is a broad location search, not a business-name constraint",()=>{
  for(const q of ["UNR","Universidad Nacional de Rosario","unr!"]){
   const intent=parseLodgingQuery(q);assert.equal(intent.generalUNR,true);assert.equal(queryClause(intent,slugs),null);
-  assert.deepEqual(chooseReference(intent,null,[-60.64,-32.95]).point,[-60.64,-32.95]);
-  const withoutGPS=chooseReference(intent,null,null);assert.equal(withoutGPS.institution.slug,"siberia");
+  const reference=destinationReference({intent,student:true});
+  assert.equal(reference.mode,"campuses");assert.equal(reference.point,null);
+  assert.ok(reference.institutions.some(i=>i.slug==="odontologia-unr"));
+  assert.ok(reference.institutions.some(i=>i.slug==="psicologia-unr"));
  }
 });
 test("faculty reference and property type can be searched together",()=>{
  const intent=parseLodgingQuery("Hoteles cerca de Medicina");
  assert.equal(intent.institution.slug,"medicina-unr");assert.equal(intent.type.slug,"hoteles-aparts");
- const reference=chooseReference(intent,null,[-60.64,-32.95]);assert.equal(reference.institution.slug,"medicina-unr");
- const selected=chooseReference(intent,institutions.find(i=>i.slug==="utn"),null);assert.equal(selected.institution.slug,"utn");
+ const reference=destinationReference({intent,student:true});assert.equal(reference.institution.slug,"medicina-unr");
+ const selected=destinationReference({intent,explicit:institutions.find(i=>i.slug==="utn"),student:true});assert.equal(selected.institution.slug,"utn");
 });
 test("plural hotel search matches approved listing name even if declared as a temporary room",()=>{
  const c=queryClause(parseLodgingQuery("Hoteles"),slugs);
@@ -25,7 +28,7 @@ test("plural hotel search matches approved listing name even if declared as a te
 });
 test("geo distance has no maximum; suggested results retain all publication guards",()=>{
  const filter={...publicFilter(new Date("2026-12-31")),subtype:{$in:slugs}};
- const [stage]=searchStages(filter,[-60.64,-32.95]);
+ const [stage]=referenceStages(filter,{point:[-60.64,-32.95]});
  assert.deepEqual(stage.$geoNear.query,filter);
  assert.equal(stage.$geoNear.maxDistance,undefined);
  assert.equal(filter.verificationStatus,"approved");assert.equal(filter.active,true);assert.equal(filter.blocked,false);
