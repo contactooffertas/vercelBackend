@@ -24,7 +24,7 @@ async function retire(profileId,{adminId=null,note='',permanent=false}={}){
   await Job.updateMany({candidates:p._id},{$pull:{candidates:p._id,counteroffers:{courier:p._id}}},{session});
   const deliveryIds=await Job.find({courier:p._id}).distinct('_id').session(session);
   await DeliveryProof.deleteMany({job:{$in:deliveryIds}},{session});
-  await Job.updateMany({courier:p._id},{$unset:{courierOwner:1,pickup:1,destination:1,pickupPoint:1,tracking:1,trackingAt:1,nearPickupAt:1,nearDeliveryAt:1}},{session});
+  await Job.updateMany({courier:p._id},{$unset:{courierOwner:1,pickup:1,destination:1,pickupPoint:1,routePlan:1,routePlanAt:1,routeAttemptAt:1,tracking:1,trackingAt:1,nearPickupAt:1,nearDeliveryAt:1}},{session});
   if(keep)await Courier.updateOne({_id:p._id},{$set:{status:'removed',displayName:'Identidad dada de baja',available:false,shareIdentity:false,retiredAt:new Date(),...(adminId?{reviewer:adminId,reviewedAt:new Date(),reviewNote:note}:{})},$unset:{identity:1,phone:1,vehicleDescription:1,bio:1,position:1,lastSeen:1,availabilityToken:1,paymentReference:1,paidUntil:1,approvedUntil:1,consentedAt:1}},{session});
   else await Courier.deleteOne({_id:p._id},{session});
   removed={permanent:keep,owner:p.owner};
