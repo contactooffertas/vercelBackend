@@ -17,6 +17,8 @@ const config=async({kick=true}={})=>{
  if(kick&&c.autoPricing&&(!state?.nextCheckAt||+new Date(state.nextCheckAt)<=Date.now())&&(!state?.leaseUntil||+new Date(state.leaseUntil)<=Date.now()))P.kickPricing();
  return {...c,...P.snapshot(c,state||{})};
 };
+const serviceEnabled=async()=> (await Config.findById('main').select('enabled').lean())?.enabled===true;
+const requireService=async()=>{if(!await serviceEnabled())throw R.fail(409,'Cadetería todavía no está habilitada por administración.');};
 const enabled=async()=>{const c=await config();if(!c.enabled)throw R.fail(409,'Cadetería todavía no está habilitada por administración.');return c;};
 const privateIdentity=p=>JSON.parse(R.unseal(p.identity,String(p._id)).toString('utf8'));
 const proofScope=(p,k)=>String(p)+':'+k;
@@ -56,6 +58,10 @@ async function businessFor(req,uid){
  if(!business?.address||!business.location?.coordinates)throw R.fail(409,'El comercio no tiene punto de retiro disponible. Coordiná directamente.');R.point(business.location.coordinates);return {business,order};
 }
 router.get('/config',wrap(async(req,res)=>{const c=await config();res.json({enabled:c.enabled,fee:R.FEE,termsVersion:R.TERMS,rates:c.effectiveRates});}));
+router.get('/service',wrap(async(req,res,uid)=>{
+ const [enabled,p]=await Promise.all([serviceEnabled(),Courier.findOne({owner:uid}).select('status approvedUntil paidUntil available lastSeen shareIdentity termsVersion').lean()]);
+ res.json({enabled,fee:R.FEE,availability:p?R.availabilityState(p,enabled):null});
+}));
 router.get('/mine',wrap(async(req,res,uid)=>{
  const p=await Courier.findOne({owner:uid}).select('-position -paymentReference').lean();
  if(!p)return res.json({profile:null});
@@ -114,7 +120,9 @@ router.get('/photo/:courier',wrap(async(req,res,uid)=>{const p=await Courier.fin
 router.patch('/availability',wrap(async(req,res,uid)=>{
  const p=await own(uid),d=req.body||{};
  if(d.available!==true){await Courier.updateOne({_id:p._id},{$set:{available:false},$inc:{assignmentVersion:1},$unset:{position:1,lastSeen:1,availabilityToken:1}});return res.json({ok:true});}
- await enabled();const now=new Date(),coords=R.point(d.coords);
+ await requireService();const now=new Date(),state=R.availabilityState(p,true,now);
+ if(!state.canActivate)throw R.fail(403,!state.identity?'Tu identidad todavía no está habilitada.':!state.documents?'Tu documentación venció. Renovala desde Mi perfil.':state.payment!=='current'?'Tu cuota mensual no está vigente. Consultá con administración.':'Falta aceptar las condiciones vigentes.');
+ const coords=R.point(d.coords);
  const base={_id:p._id,status:'approved',approvedUntil:{$gt:now},paidUntil:{$gt:now},shareIdentity:true,termsVersion:R.TERMS,assignmentVersion:p.assignmentVersion};
  if(d.action==='heartbeat'){
   if(typeof d.token!=='string'||!d.token)throw R.fail(409,'Volvé a activar tu disponibilidad.');
@@ -228,12 +236,32 @@ router.post('/admin/:courier/report',wrap(async(req,res,uid)=>{
 router.patch('/admin/incidents/:id',wrap(async(req,res,uid)=>{await admin(uid);const r=await Incident.updateOne({_id:id(req.params.id),status:'pending'},{$set:{status:'reviewed',resolver:uid,resolvedAt:new Date()}});if(!r.modifiedCount)throw R.fail(409,'Reporte no disponible.');res.json({ok:true});}));
 router.delete('/admin/:courier',wrap(async(req,res,uid)=>{await admin(uid);if(req.body?.confirm!==true)throw R.fail(400,'Confirmá la baja definitiva.');const note=R.text(req.body.note,5,400),result=await lifecycle.retire(id(req.params.courier),{adminId:uid,note,permanent:true});await notice([result.owner],'Perfil de cadetería dado de baja','La inscripción fue retirada por administración. Consultá el canal oficial para solicitar revisión.','removed-'+req.params.courier,'/cadeteria/inscripcion').catch(()=>{});res.json({ok:true});}));
 router.get('/admin/:courier/evidence/:kind',wrap(async(req,res,uid)=>{await admin(uid);const e=await Evidence.findOne({courier:id(req.params.courier),kind:req.params.kind,expiresAt:{$gt:new Date()}}).lean();if(!e)throw R.fail(404,'Comprobante no disponible.');res.set('Content-Type',e.mime).set('X-Content-Type-Options','nosniff').send(R.unseal(e,proofScope(e.courier,e.kind)));}));
-router.patch('/admin/config',wrap(async(req,res,uid)=>{await admin(uid);const d=req.body,update={enabled:d.enabled===true,...(typeof d.autoPricing==='boolean'?{autoPricing:d.autoPricing}:{})};for(const key of Object.keys(R.defaults)){if(!Number.isSafeInteger(d[key])||d[key]<0||d[key]>50000)throw R.fail(400,'Tarifa inválida.');update[key]=d[key];}await Config.updateOne({_id:'main'},{$set:update},{upsert:true});res.json({ok:true});}));
+router.get('/admin/availability',wrap(async(req,res,uid)=>{await admin(uid);res.json({enabled:await serviceEnabled()});}));
+router.patch('/admin/availability',wrap(async(req,res,uid)=>{
+ await admin(uid);if(typeof req.body?.enabled!=='boolean')throw R.fail(400,'Elegí habilitar o pausar Cadetería.');
+ // Save the switch without changing any rates, and return the persisted document.
+ const saved=await Config.findOneAndUpdate({_id:'main'},{$set:{enabled:req.body.enabled}},{upsert:true,new:true,setDefaultsOnInsert:true}).lean();
+ res.json({enabled:saved.enabled===true});
+}));
+router.patch('/admin/config',wrap(async(req,res,uid)=>{await admin(uid);const update=R.rateUpdate(req.body||{});await Config.updateOne({_id:'main'},{$set:update},{upsert:true});res.json({ok:true});}));
+router.get('/admin/payments',wrap(async(req,res,uid)=>{
+ await admin(uid);
+ const now=new Date(),filters={current:{paidUntil:{$gt:now}},overdue:{paidUntil:{$ne:null,$lte:now}},unpaid:{paidUntil:null}},filter=String(req.query.status||'all');
+ if(filter!=='all'&&!Object.hasOwn(filters,filter))throw R.fail(400,'Filtro de cuotas inválido.');
+ const page=Math.max(1,Math.min(10000,Number.parseInt(req.query.page,10)||1)),limit=30,base={status:'approved'},query={...base,...(filters[filter]||{})};
+ const [current,overdue,unpaid,items]=await Promise.all([
+  ...Object.values(filters).map(f=>Courier.countDocuments({...base,...f})),
+  Courier.find(query).select('publicId displayName vehicle paidUntil approvedUntil').sort({paidUntil:1,_id:1}).skip((page-1)*limit).limit(limit).lean()
+ ]);
+ const counts={current,overdue,unpaid},total=filter==='all'?current+overdue+unpaid:counts[filter];
+ res.json({fee:R.FEE,counts,total,page,limit,items:items.map(p=>({...p,paymentStatus:R.paymentStatus(p,now)}))});
+}));
+
 router.patch('/admin/:courier/review',wrap(async(req,res,uid)=>{await admin(uid);const p=await Courier.findById(id(req.params.courier)).select('+identity').lean();if(!p)throw R.fail(404,'Inscripción no encontrada.');const d=req.body,action=d.action;if(!['approve','reject','ban'].includes(action)||['banned','removed'].includes(p.status))throw R.fail(409,'Estado no editable.');const note=R.text(d.note,5,400);let status,until;
  if(action==='approve'){if(p.status!=='pending'||d.checked!==true)throw R.fail(409,'Revisá identidad, mayoría de edad y comprobantes.');try{privateIdentity(p);}catch{throw R.fail(409,'No se pudo verificar la identidad cifrada.');}until=new Date(d.approvedUntil);if(!(until>new Date())||+until>Date.now()+90*R.DAY)throw R.fail(400,'Vigencia máxima: 90 días.');const docs=await Evidence.find({courier:p._id,expiresAt:{$gt:until}}).select('kind').lean();if(!R.proofKinds(p.vehicle).every(k=>docs.some(x=>x.kind===k)))throw R.fail(409,'Comprobantes insuficientes para esa vigencia.');status='approved';}
  else status=action==='ban'?'banned':'rejected';
  const r=await Courier.updateOne({_id:p._id,status:p.status,assignmentVersion:p.assignmentVersion},{$inc:{assignmentVersion:1},$set:{status,reviewNote:note,reviewedAt:new Date(),reviewer:uid,approvedUntil:until||null,available:false},$unset:{position:1,lastSeen:1}});if(!r.modifiedCount)throw R.fail(409,'El perfil cambió.');await notice([p.owner],status==='approved'?'Identidad de cadete aprobada':'Estado de inscripción actualizado',status==='approved'?'Activá tu cuenta con la cuota mensual confirmada.':'Ingresá para revisar el estado.','review-'+p._id+'-'+(+new Date(p.updatedAt)));res.json({ok:true});
 }));
-router.post('/admin/:courier/payment',wrap(async(req,res,uid)=>{await admin(uid);const pid=id(req.params.courier),ref=R.text(req.body.reference,5,100);if(req.body.amount!==R.FEE)throw R.fail(400,'La cuota mensual es $10.000.');await Payment.init();const session=await mongoose.startSession();let until;try{await session.withTransaction(async()=>{const p=await Courier.findOne({_id:pid,status:'approved'}).session(session).lean();if(!p)throw R.fail(409,'La identidad debe estar aprobada.');until=R.monthEnd(p.paidUntil);await Payment.create([{courier:pid,reference:ref,amount:R.FEE,paidUntil:until,admin:uid}],{session});await Courier.updateOne({_id:pid},{$set:{paidUntil:until,paymentReference:ref}},{session});});}finally{await session.endSession();}const p=await Courier.findById(pid).lean();await notice([p.owner],'Cuota de cadetería confirmada','Ya podés activar tu disponibilidad si tu documentación está vigente.','payment-'+pid+'-'+until.getTime());res.json({ok:true,paidUntil:until});}));
+router.post('/admin/:courier/payment',wrap(async(req,res,uid)=>{await admin(uid);const pid=id(req.params.courier),ref=R.text(req.body.reference,5,100);if(req.body.amount!==R.FEE)throw R.fail(400,'La cuota mensual es $10.000.');await Payment.init();const session=await mongoose.startSession();let until;try{await session.withTransaction(async()=>{const p=await Courier.findOne({_id:pid,status:'approved'}).session(session).lean();if(!p)throw R.fail(409,'La identidad debe estar aprobada.');until=R.monthEnd(p.paidUntil);await Payment.create([{courier:pid,reference:ref,amount:R.FEE,paidUntil:until,admin:uid}],{session});await Courier.updateOne({_id:pid},{$set:{paidUntil:until,paymentReference:ref}},{session});});}finally{await session.endSession();}const p=await Courier.findById(pid).lean();const notified=await notice([p.owner],'Cuota de cadetería confirmada','Ya podés activar tu disponibilidad si tu documentación está vigente.','payment-'+pid+'-'+until.getTime()).then(()=>true).catch(()=>false);res.json({ok:true,paidUntil:until,notified});}));
 router.patch('/admin/reports/:id',wrap(async(req,res,uid)=>{await admin(uid);const jid=id(req.params.id);if(req.body?.cancel===true){const j=await Job.findOneAndUpdate({_id:jid,'report.status':'pending',state:{$in:['open','assigned','picked_up']}},{$set:{state:'cancelled','report.status':'reviewed'},$unset:{activeOrder:1,activeCourier:1,pickup:1,destination:1,pickupPoint:1}},{new:true}).lean();if(!j)throw R.fail(409,'El viaje ya está cerrado.');await notice([j.requester,j.courierOwner],'Solicitud revisada','Administración cerró el viaje reportado. Coordiná cualquier devolución directamente.','admin-closed-'+jid);}else await Job.updateOne({_id:jid,'report.status':'pending'},{$set:{'report.status':'reviewed'}});res.json({ok:true});}));
 module.exports=router;

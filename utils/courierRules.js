@@ -48,8 +48,16 @@ const seriousPending={'report.status':'pending','report.severity':{$ne:'standard
 
 const proofKinds=vehicle=>['portrait','identity-front','identity-back','vehicle',...(vehicle==='motorcycle'?['license','registration','insurance']:[])];
 function eligible(now=new Date()){return {status:'approved',approvedUntil:{$gt:now},paidUntil:{$gt:now},available:true,lastSeen:{$gt:new Date(+now-PRESENCE)},termsVersion:TERMS,shareIdentity:true};}
+function paymentStatus(p,now=new Date()){const until=p?.paidUntil;return !until?'unpaid':+new Date(until)>+now?'current':'overdue';}
+function availabilityState(p,enabled,now=new Date()){
+ const payment=paymentStatus(p,now),identity=p.status==='approved',documents=!!p.approvedUntil&&+new Date(p.approvedUntil)>+now,consent=p.shareIdentity===true&&p.termsVersion===TERMS;
+ const canActivate=enabled===true&&identity&&documents&&payment==='current'&&consent;
+ const locationFresh=!!p.lastSeen&&+new Date(p.lastSeen)>+now-PRESENCE;
+ return {enabled:enabled===true,identity,documents,consent,payment,canActivate,active:canActivate&&p.available===true&&locationFresh,registeredAvailable:p.available===true,paidUntil:p.paidUntil||null,approvedUntil:p.approvedUntil||null,status:p.status};
+}
+function rateUpdate(d){const update={};if(typeof d.autoPricing==='boolean')update.autoPricing=d.autoPricing;for(const key of Object.keys(defaults)){if(!Number.isSafeInteger(d[key])||d[key]<0||d[key]>50000)throw fail(400,'Tarifa inválida.');update[key]=d[key];}return update;}
 const jobOpen=(now=new Date())=>({state:'open',expiresAt:{$gt:now}});
 function canSeeAddress(job,uid){return String(job.requester)===String(uid)||(['assigned','picked_up','delivered'].includes(job.state)&&String(job.courierOwner)===String(uid));}
 function cleanPostal(v){return text(v,5,200);}
 function monthEnd(date,now=new Date()){const d=new Date(Math.max(+new Date(date||0),+now));return new Date(+d+30*DAY);}
-module.exports={reputation,LEVELS,seriousPending,FEE,TERMS,DAY,PRESENCE,RADIUS,OFFER_MS,defaults,pricingConfig,validateSize,validateParcel,parcelLimits,priceForRoute,fail,text,point,km,estimate,amount,normalizeDni,normalizePlate,fingerprint,seal,unseal,proofKinds,eligible,jobOpen,canSeeAddress,cleanPostal,monthEnd};
+module.exports={paymentStatus,availabilityState,rateUpdate,reputation,LEVELS,seriousPending,FEE,TERMS,DAY,PRESENCE,RADIUS,OFFER_MS,defaults,pricingConfig,validateSize,validateParcel,parcelLimits,priceForRoute,fail,text,point,km,estimate,amount,normalizeDni,normalizePlate,fingerprint,seal,unseal,proofKinds,eligible,jobOpen,canSeeAddress,cleanPostal,monthEnd};
