@@ -2,7 +2,7 @@ const mongoose=require('mongoose');
 const Campaign=require('../models/promoCampaignModel');
 const Product=require('../models/productoModel');
 const Business=require('../models/businessModel');
-const {DAY,editable,error,offer,nextState,hasAccepted,resumeDates,validateStart,TERMS_VERSION,publicStage}=require('./promoRules');
+const {DAY,editable,error,offer,nextState,hasAccepted,resumeDates,validateStart,TERMS_VERSION,publicStage,hasExpired}=require('./promoRules');
 const {validateVisuals,editCampaignFields}=require('./promoAdminRules');
 async function transaction(fn) {
   return mongoose.connection.transaction(fn);
@@ -25,6 +25,7 @@ async function advance(c,s,now=Date.now()) {
   if(state==='ENDED'){
     if(!c.test)await restorePrices(c,s,true,c.status==='LIVE');
     c.slot=undefined;
+    c.pausedAt=undefined;
   }
   c.status=state;
   await c.save({session:s});
@@ -68,13 +69,14 @@ async function control(userId,id,action){
     const c=await Campaign.findOne({_id:id,slot:'real',test:false}).session(s);
     if(!c)throw error(404,'No hay campaña real activa.');
     const now=Date.now();
+    if(hasExpired(c,now))return advance(c,s,now);
     if(action==='pause'){
       if(c.pausedAt)return c;
       if(c.status==='LIVE')await restorePrices(c,s,false,true);
       c.pausedAt=new Date(now);
     }else if(action==='resume'){
       if(!c.pausedAt)return c;
-      resumeDates(c,now);
+      resumeDates(c);
       if(c.status==='LIVE')await applyLive(c,s);
     }else if(action==='end'){
       c.pausedAt=undefined;c.ends_at=new Date(now);
@@ -88,7 +90,7 @@ async function acceptCampaign(userId,id,termsVersion){
   await refresh();
   return transaction(async s=>{
     const c=await Campaign.findOne({_id:id,slot:'real',test:false}).session(s);
-    if(!c||c.pausedAt||!editable(c.status))throw error(409,'La convocatoria no está abierta.');
+    if(!c||c.pausedAt||hasExpired(c)||!editable(c.status))throw error(409,'La convocatoria no está abierta.');
     const b=await Business.findOne({owner:userId,blocked:{$ne:true},suspended:{$ne:true}}).session(s);
     if(!b)throw error(403,'Solo pueden participar comercios habilitados.');
     if(!hasAccepted(c,userId,b._id)){
@@ -167,6 +169,7 @@ async function changeEntry(userId,id,action,discount,slot='real'){
   return transaction(async s=>{
     const c=await Campaign.findOne({slot}).session(s);
     if(!c) throw error(404,'No hay campaña activa.');
+    if(hasExpired(c))throw error(409,'La campaña terminó.');
     if(c.pausedAt)throw error(423,'La campaña está pausada.');
     if(c.test&&String(c.createdBy)!==String(userId)) throw error(403,'Prueba privada.');
     const p=await Product.findById(id).session(s);

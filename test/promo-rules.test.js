@@ -34,14 +34,31 @@ test('only an accepted business and its owner can join; legacy entries remain va
  assert.equal(hasAccepted(c,'other','legacy'),true);
  assert.equal(participantCount(c),2);
 });
-test('pause freezes countdown and expiry, resume extends dates by time paused',()=>{
+test('pause suspends offers but cannot extend the scheduled start or closing time',()=>{
  const campaign={...c,status:'COUNTDOWN_24H',pausedAt:new Date(now),live_starts_at:new Date(now+DAY),countdown_started_at:new Date(now)};
- assert.equal(nextState(campaign,now+4*DAY,10),'COUNTDOWN_24H');
+ assert.equal(nextState(campaign,now+2*DAY,10),'COUNTDOWN_24H');
+ assert.equal(nextState(campaign,now+3*DAY,10),'ENDED');
  resumeDates(campaign,now+2*DAY);
- assert.equal(+campaign.live_starts_at,now+3*DAY);
- assert.equal(+campaign.ends_at,now+5*DAY);
+ assert.equal(+campaign.live_starts_at,now+DAY);
+ assert.equal(+campaign.ends_at,now+3*DAY);
  assert.equal(campaign.pausedAt,undefined);
- assert.equal(nextState(campaign,now+3*DAY,10),'LIVE');
+ assert.equal(nextState(campaign,now+2*DAY,10),'LIVE');
+});
+test('final expiry wins over all other transitions, even while paused, and ENDED is terminal',()=>{
+ for(const status of ['RECRUITING','COUNTDOWN_24H','LIVE']){
+   for(const pausedAt of [undefined,new Date(now)]){
+     const campaign={...c,status,pausedAt,live_starts_at:new Date(now+DAY)};
+     assert.equal(nextState(campaign,now+3*DAY,99),'ENDED');
+     assert.equal(nextState({...campaign,status:'ENDED'},now+10*DAY,99),'ENDED');
+   }
+ }
+});
+test('public read finalizes expired paused campaigns without relying on cron',async()=>{
+ const {readPublicCampaign}=require('../utils/promoRead');
+ const expired={...c,status:'LIVE',pausedAt:new Date(now),entries:[],notices:[]};
+ let refreshes=0;
+ const result=await readPublicCampaign(async()=>expired,async()=>{refreshes++;return {...expired,status:'ENDED'}},()=>now+3*DAY);
+ assert.equal(refreshes,1);assert.equal(result.status,'ENDED');
 });
 
 test('campaign creation returns precise errors for invalid dates and thresholds',()=>{
@@ -77,3 +94,4 @@ test('merchant chooses voluntary real discount and cannot use less than 10%',()=
  assert.equal(offer(product,10,now).promoPrice,900);
  assert.equal(offer(product,25,now).promoPrice,750);
 });
+

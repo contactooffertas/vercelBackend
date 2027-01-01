@@ -24,3 +24,7 @@ test('type, completed history, paused dates and minimum after recruitment immuta
  assert.throws(()=>editCampaignFields(base,{ends_at:new Date(now+day)},now));
  assert.throws(()=>editCampaignFields({...base,status:'COUNTDOWN_24H',live_starts_at:new Date(now+day)},{ends_at:new Date(now+day)},now));
 });
+
+test('closing time cannot be edited after expiry, including while paused',()=>{
+ for(const pausedAt of [undefined,new Date(now)])assert.throws(()=>editCampaignFields({...base,status:'LIVE',pausedAt,ends_at:new Date(now)}, {ends_at:new Date(now+day)},now),/finalizada/);
+});

@@ -25,16 +25,19 @@ router.get('/public',wrap(async(req,res)=>{
     const byProduct=new Map(products.map(p=>[String(p._id),p]));
     entries=c.entries.flatMap(e=>{const p=byProduct.get(String(e.product));return p&&allowed.has(String(p.businessId))?[{product:e.product,business:e.business,name:p.name,image:p.image,stock:p.stock,category:p.category,businessName:allowed.get(String(p.businessId)).name,businessCity:allowed.get(String(p.businessId)).city,businessLogo:allowed.get(String(p.businessId)).logo,businessVerified:allowed.get(String(p.businessId)).verified,reference:e.reference,discount:e.discount,promoPrice:e.promoPrice,soldOut:p.stock<=0}]:[];});
   }
+  if(+new Date(c.ends_at)<=Date.now()){await service.refresh();return res.json(null);}
   res.json(dto(c,entries));
 }));
 // Lightweight announcement for the global UI, including recruitment. Never expose
 // test campaigns, paused campaigns, or product details on this endpoint.
 router.get('/public/announcement',wrap(async(req,res)=>{
   res.set('Cache-Control','no-store');
+  // Keep the announcement lightweight, but finalize expired campaigns even when
+  // paused without depending on a scheduled job.
   const now=Date.now();
-  let c=await Campaign.findOne({slot:'real',test:false,status:{$in:['RECRUITING','COUNTDOWN_24H','LIVE']},pausedAt:{$exists:false},ends_at:{$gt:new Date(now)}})
+  let c=await Campaign.findOne({slot:'real',test:false,status:{$in:['RECRUITING','COUNTDOWN_24H','LIVE']}})
     .select('type status test pausedAt live_starts_at ends_at visuals').lean();
-  if(c?.status==='COUNTDOWN_24H'&&c.live_starts_at&&+c.live_starts_at<=now)c=await service.refresh();
+  if(c&&(+c.ends_at<=now||(!c.pausedAt&&c.status==='COUNTDOWN_24H'&&c.live_starts_at&&+c.live_starts_at<=now)))c=await service.refresh();
   if(!c||c.test||c.pausedAt||!['RECRUITING','COUNTDOWN_24H','LIVE'].includes(c.status)||+c.ends_at<=Date.now())return res.json(null);
   return res.json({id:String(c._id),type:c.type,status:c.status,test:false,live_starts_at:c.live_starts_at,ends_at:c.ends_at,visuals:c.visuals,serverNow:Date.now()});
 }));
