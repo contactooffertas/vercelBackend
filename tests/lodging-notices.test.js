@@ -41,5 +41,28 @@ test("lodging notices target only the correct owner/admin, have stable revision 
   assert.equal(pushes.length,3);
   assert.match(service.content(listing,"approved",false).message,/pausada/);
   assert.ok(pushes.every(p=>p.data.transactional===true));
+  const actor={_id:"applicant-id",name:"Celeste"};
+  const application={_id:"application-id",owner:owner._id,acceptedAt:new Date("2026-12-31T14:00:00Z")};
+  const [a,b]=await Promise.all([service.interaction(listing,actor,"application",{application}),service.interaction(listing,actor,"application",{application})]);
+  assert.equal(a._id,b._id);
+  assert.equal(a.userId,owner._id);
+  assert.equal(a.meta.url,"/hospedaje/solicitudes#solicitud-application-id");
+  assert.match(a.message,/Celeste solicitó una vacante/);
+  const renewed=await service.interaction(listing,actor,"application",{application:{...application,acceptedAt:new Date("2027-01-01T15:00:00Z")}});
+  assert.notEqual(renewed._id,a._id);
+  assert.equal(await service.interaction(listing,owner,"contact",{channel:"chat"}),null);
+  assert.equal(await service.interaction(listing,actor,"application",{application:{...application,owner:"unrelated"}}),null);
+  const c=await service.interaction(listing,actor,"contact",{channel:"chat",now:new Date("2027-01-01T14:00:00Z")});
+  const d=await service.interaction(listing,actor,"contact",{channel:"chat",now:new Date("2027-01-01T15:00:00Z")});
+  assert.equal(c._id,d._id);
+  assert.equal(c.userId,owner._id);
+  assert.equal(c.meta.url,"/hospedaje/solicitudes#consulta-"+c._id);
+  assert.match(c.message,/quiere contactarte por chat/);
+  const w=await service.interaction(listing,actor,"contact",{channel:"whatsapp",now:new Date("2027-01-01T15:00:00Z")});
+  assert.notEqual(w._id,c._id);
+  assert.equal(w.meta.channel,"whatsapp");
+  assert.equal(pushes.length,7);
+  assert.equal(emails.length,1);
+  assert.ok(pushes.slice(3).every(p=>p.ids.length===1&&p.ids[0]===owner._id));
  }finally{Module._load=old;}
 });

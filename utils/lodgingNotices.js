@@ -51,11 +51,31 @@ async function dispatch(notice){
  };
  await Promise.allSettled([push(),mail()]);
 }
-async function enqueue(listing,kind){
- const notice=await ensureNotice(listing,kind);
+async function schedule(notice){
  if(!notice)return null;
  const pending=dispatch(notice).catch(e=>console.error("[lodging notice]",e.message));
  try{require("@vercel/functions").waitUntil(pending);}catch{await pending;}
  return notice;
 }
-module.exports={eventId,content,enqueue,dispatch,ensureNotice};
+async function enqueue(listing,kind){return schedule(await ensureNotice(listing,kind));}
+// One durable notice per valid application submission, or per contact channel/day.
+const interactionId=parts=>createHash("sha256").update(JSON.stringify(parts.map(String))).digest("hex").slice(0,24);
+async function interaction(listing,actor,kind,details={}){
+ if(String(listing.owner)===String(actor._id))return null;
+ const owner=await User.findOne({_id:listing.owner,verified:true,blocked:{$ne:true}}).select("_id").lean();
+ if(!owner)return null;
+ const application=details.application;
+ if(kind==="application"&&(!application||String(application.owner)!==String(owner._id)))return null;
+ const day=new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Argentina/Cordoba",year:"numeric",month:"2-digit",day:"2-digit"}).format(details.now||new Date());
+ const id=interactionId(kind==="application"?[kind,owner._id,application._id,new Date(application.acceptedAt).toISOString()]:[kind,owner._id,listing._id,actor._id,details.channel,day]);
+ const name=String(actor.name||"Un usuario").slice(0,120), lodgingName=String(listing.name||"Tu alojamiento").slice(0,120);
+ const title=kind==="application"?"¡Nueva solicitud de vacante!":"Nueva consulta de hospedaje";
+ const message=kind==="application"?name+" solicitó una vacante en "+lodgingName+".":name+" quiere contactarte por "+(details.channel==="whatsapp"?"WhatsApp":"chat")+" acerca de "+lodgingName+".";
+ const meta={lodgingEvent:kind,lodgingId:String(listing._id),lodgingName,actorId:String(actor._id),actorName:name,url:"/hospedaje/solicitudes#"+(kind==="application"?"solicitud-"+application._id:"consulta-"+id),emailState:"not-required",pushAttempted:false};
+ if(kind==="contact")meta.channel=details.channel;
+ let notice;
+ try{notice=await Notice.findOneAndUpdate({_id:id},{$setOnInsert:{userId:owner._id,type:"general",title,message,read:false,meta}},{upsert:true,new:true,setDefaultsOnInsert:true}).lean();}
+ catch(e){if(e.code!==11000)throw e;notice=await Notice.findById(id).lean();}
+ return schedule(notice);
+}
+module.exports={eventId,content,enqueue,dispatch,ensureNotice,interaction};

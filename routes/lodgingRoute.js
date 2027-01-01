@@ -29,7 +29,7 @@ const rate=(owner,action,burst)=>{if(!take('lodging:'+action+':'+owner,burst,bur
 const scope=(d)=>[d.lodging,d.owner,d.revision,d.kind].join(':');
 const proofQuery=(doc)=>({lodging:doc._id,revision:doc.reviewVersion,expiresAt:{$gt:new Date()}});
 const noticeSafely=async(doc,kind)=>{try{return await lodgingNotices.enqueue(doc,kind);}catch(e){console.error("[lodging notice]",kind,e.message);return null;}};
-const noticeKinds=["submitted","received","approved","rejected","revoked","blocked"];
+const noticeKinds=["submitted","received","approved","rejected","revoked","blocked","application","contact"];
 const proofsFor=doc=>Evidence.find(proofQuery(doc)).select('kind hash expiresAt').lean();
 
 const publicStages=[
@@ -202,7 +202,13 @@ router.get("/sitemap",wrap(async(req,res)=>{const cat=await activeCategory();if(
 router.get('/applications',auth,wrap(async(req,res)=>{
  const user=await checkUser(req);
  const rows=await Application.find({$or:[{owner:user},{applicant:user}],expiresAt:{$gt:new Date()}}).sort({updatedAt:-1}).limit(100).populate('lodging','name').populate('applicant','name').populate('owner','name').lean();
- res.json(rows.map(r=>({_id:r._id,lodging:r.lodging,purpose:r.purpose,arrivalMonth:r.arrivalMonth,status:r.status,incoming:String(r.owner?._id)===String(user),contact:String(r.owner?._id)===String(user)?r.applicant:r.owner})));
+ res.json(rows.map(r=>({_id:r._id,lodging:r.lodging,purpose:r.purpose,arrivalMonth:r.arrivalMonth,acceptedAt:r.acceptedAt,updatedAt:r.updatedAt,status:r.status,incoming:String(r.owner?._id)===String(user),contact:String(r.owner?._id)===String(user)?r.applicant:r.owner})));
+}));
+// Contact intents are private and are not confirmed messages or bookings.
+router.get('/contacts',auth,wrap(async(req,res)=>{
+ const user=await checkUser(req);
+ const rows=await Notice.find({userId:user,"meta.lodgingEvent":"contact"}).select("meta createdAt").sort({createdAt:-1}).limit(100).lean();
+ res.json(rows.map(n=>({_id:n._id,lodging:{_id:n.meta.lodgingId,name:n.meta.lodgingName},contact:{_id:n.meta.actorId,name:n.meta.actorName},channel:n.meta.channel,createdAt:n.createdAt})));
 }));
 router.patch('/applications/:id',auth,wrap(async(req,res)=>{
  const user=await checkUser(req);const status=req.body?.status;
@@ -226,7 +232,14 @@ router.post('/:id/apply',auth,wrap(async(req,res)=>{
  let existing=await Application.findOne(filter).lean();
  if(existing&&(existing.status==='withdrawn'||existing.expiresAt<=now)){await Application.updateOne({...filter,_id:existing._id,$or:[{status:'withdrawn'},{expiresAt:{$lte:now}}]},{$set:values});existing=await Application.findOne(filter).lean();}
  if(!existing){try{existing=await Application.create({...filter,...values});}catch(e){if(e.code!==11000)throw e;existing=await Application.findOne(filter).lean();}}
- res.json({ok:true,status:existing.status});
+ let notified=false;
+ // Only the pending request triggers a notice; retries resolve to the same durable ID.
+ if(existing?.status==="pending"){
+  try{const actor=await User.findOne({_id:user,verified:true,blocked:{$ne:true}}).select("name").lean();
+   if(actor)notified=!!await lodgingNotices.interaction(doc,actor,"application",{application:existing});
+  }catch(e){console.error("[lodging application notice]",e.message);}
+ }
+ res.json({ok:true,status:existing.status,notified});
 }));
 router.get('/:id/photo/:kind',wrap(async(req,res)=>{
  if(!V.photoKinds.includes(req.params.kind))throw fail(404,'Foto no disponible.');
@@ -244,6 +257,20 @@ router.get('/:id/contact',auth,wrap(async(req,res)=>{
  const doc=await Lodging.findOne({_id:listing._id,...available()}).select('+owner').lean();
  if(!doc||String(doc.owner)===String(user))throw fail(403,'Contacto no disponible.');
  res.json({participantId:doc.owner});
+}));
+router.post('/:id/contact',auth,wrap(async(req,res)=>{
+ const user=await checkUser(req),channel=req.body?.channel;
+ if(!["chat","whatsapp"].includes(channel))throw fail(400,"Canal inválido.");
+ rate(user,"contact",12);
+ const listing=await getPublic(req.params.id);
+ if(channel==="whatsapp"&&!listing.business?.phone)throw fail(404,"WhatsApp no disponible.");
+ const doc=await Lodging.findOne({_id:listing._id,...available()}).select('+owner').lean();
+ if(!doc||String(doc.owner)===String(user))throw fail(403,"Contacto no disponible.");
+ const actor=await User.findOne({_id:user,verified:true,blocked:{$ne:true}}).select("name").lean();
+ if(!actor)throw fail(403,"Contacto no disponible.");
+ const notice=await lodgingNotices.interaction(doc,actor,"contact",{channel});
+ if(!notice)throw fail(409,"No pudimos registrar la consulta. Intentá nuevamente.");
+ res.json({participantId:doc.owner,notified:true});
 }));
 router.get("/:id",wrap(async(req,res)=>res.json(annotate(await getPublic(req.params.id),null))));
 router.get('/:id/reviews',wrap(async(req,res)=>{
