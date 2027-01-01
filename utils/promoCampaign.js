@@ -3,6 +3,7 @@ const Campaign=require('../models/promoCampaignModel');
 const Product=require('../models/productoModel');
 const Business=require('../models/businessModel');
 const {DAY,editable,error,offer,nextState,hasAccepted,resumeDates,validateStart,TERMS_VERSION,publicStage}=require('./promoRules');
+const {validateVisuals,editCampaignFields}=require('./promoAdminRules');
 async function transaction(fn) {
   return mongoose.connection.transaction(fn);
 }
@@ -114,12 +115,51 @@ async function refresh(slot='real'){
   }
   return result;
 }
-async function start(userId,{type,ends_at,min_products_trigger=10,test=false}){
+async function start(userId,{type,ends_at,min_products_trigger=10,test=false,visuals}){
   const end=validateStart({type,ends_at,min_products_trigger});
+  const selected=validateVisuals(visuals,type);
   if(!test&&!process.env.CRON_SECRET)throw error(503,'Configurá el servicio de ejecución automática antes de activar una campaña real.');
   await Campaign.init();
   await refresh(test?'test':'real');
-  return Campaign.create({type,status:'RECRUITING',slot:test?'test':'real',test,createdBy:userId,min_products_trigger,ends_at:new Date(end),notices:test?[]:[{stage:'RECRUITING',done:false},{stage:'PUBLIC_UPCOMING',done:false}]});
+  return Campaign.create({type,status:'RECRUITING',slot:test?'test':'real',test,createdBy:userId,min_products_trigger,visuals:selected,ends_at:new Date(end),notices:test?[]:[{stage:'RECRUITING',done:false},{stage:'PUBLIC_UPCOMING',done:false}]});
+}
+async function editCampaign(userId,id,body){
+  await refresh();await refresh('test');
+  return transaction(async s=>{
+    const c=await Campaign.findOne({_id:id,archivedAt:{$exists:false}}).session(s);
+    if(!c||c.test&&String(c.createdBy)!==String(userId))throw error(404,'Campaña no disponible.');
+    const now=Date.now();
+    // Recheck the persisted status after taking the transaction snapshot.
+    const patch=editCampaignFields(c,body,now);
+    c.set(patch);
+    c.controls.push({action:'edit',at:new Date(now),by:userId});
+    await c.save({session:s});
+    return advance(c,s,now);
+  });
+}
+async function archiveCampaign(userId,id,restore=false){
+  await refresh();
+  return transaction(async s=>{
+    const c=await Campaign.findOne({_id:id,test:false}).session(s);
+    if(!c)throw error(404,'Campaña no encontrada.');
+    const now=Date.now();
+    if(restore){
+      if(!c.archivedAt||c.status!=='ENDED')throw error(409,'Solo se restauran registros finalizados.');
+      c.archivedAt=undefined;
+    }else{
+      if(c.archivedAt)return c;
+      // Restore prices and unlock all products in the same transaction as archive.
+      if(c.status!=='ENDED'){
+        c.pausedAt=undefined;c.ends_at=new Date(now);
+        await advance(c,s,now);
+        if(c.status!=='ENDED')throw error(409,'No se pudo finalizar la campaña.');
+      }
+      c.archivedAt=new Date(now);
+    }
+    c.controls.push({action:restore?'restore':'archive',at:new Date(now),by:userId});
+    await c.save({session:s});
+    return c;
+  });
 }
 async function changeEntry(userId,id,action,discount,slot='real'){
   // Refresh outside transaction so a failed mutation never rolls back a due transition.
@@ -165,6 +205,13 @@ async function testAction(userId,action){
     const c=await Campaign.findOne({slot:'test',createdBy:userId}).session(s);
     if(!c) throw error(404,'No hay prueba activa.');
     if(action==='stop'){c.ends_at=new Date();return advance(c,s);}
+    if(action==='near-start'&&c.status==='COUNTDOWN_24H'){
+      const now=Date.now();c.live_starts_at=new Date(Math.min(+c.live_starts_at,now+90*60000));c.countdown_started_at=new Date(+c.live_starts_at-DAY);
+      await c.save({session:s});return c;
+    }
+    if(action==='near-end'&&c.status==='LIVE'){
+      c.ends_at=new Date(Math.min(+c.ends_at,Date.now()+90*60000));await c.save({session:s});return c;
+    }
     if(action==='add'&&editable(c.status)){
       const p={product:new mongoose.Types.ObjectId(),owner:userId,business:new mongoose.Types.ObjectId(),name:'Producto de demostración '+(c.entries.length+1),reference:10000,discount:20,promoPrice:8000};
       if(c.entries.length>=500)throw error(409,'Límite de prueba.');
@@ -201,4 +248,5 @@ async function readPublic(){
     ()=>refresh()
   );
 }
-module.exports={refresh,readPublic,start,changeEntry,testAction,control,acceptCampaign};
+module.exports={refresh,readPublic,start,changeEntry,testAction,control,acceptCampaign,editCampaign,archiveCampaign};
+
