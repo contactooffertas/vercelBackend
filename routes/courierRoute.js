@@ -170,8 +170,17 @@ router.post('/quote',wrap(async(req,res,uid)=>{
 router.post('/pickup',wrap(async(req,res,uid)=>{const {business,order}=await businessFor(req,uid);if(!order||!['pending','confirmed'].includes(order.status))throw R.fail(409,'El pedido ya no permite definir el retiro.');await Job.init();const session=await mongoose.startSession();try{await session.withTransaction(async()=>{if(await Job.exists({activeOrder:order._id}).session(session))throw R.fail(409,'Ya existe un viaje para este pedido.');const r=await Order.updateOne({_id:order._id,status:{$in:['pending','confirmed']}},{$set:{deliveryMode:'local_pickup'}},{session});if(!r.matchedCount)throw R.fail(409,'El pedido cambió de estado.');});}finally{await session.endSession();}await notice([order.user,business.owner],'Retiro en local','Se eligió retirar el pedido directamente en el comercio.','pickup-choice-'+order._id,'/cadeteria');res.json({ok:true});}));
 const releaseOpen={activeOrder:1,activeRequester:1,offerUntil:1,pickup:1,destination:1,pickupPoint:1};
 const jobUrl=j=>'/cadeteria?viaje='+j._id+'#mis-viajes';
+function pickupDistance(p,coords){
+ if(Number.isFinite(p?.meters)&&p.meters>=0)return Math.round(p.meters/10)/100;
+ try{return Math.round(R.km(p.position.coordinates,coords)*100)/100;}catch{return null;}
+}
 async function offerNotice(j,candidates){
- return notice(candidates.map(x=>x.owner),'Solicitud de entrega',`Retiro: ${j.businessName} · entrega: ${j.destinationArea} · ${j.distanceKm} km aprox. · $ ${j.offeredAmount.toLocaleString('es-AR')}. Tenés 30 segundos para aceptar o rechazar en Mis solicitudes y viajes.`,'offer-'+j._id+'-'+(j.offerRound||0),jobUrl(j)).then(()=>true).catch(()=>false);
+ // A lock-screen notification uses a neighborhood/local name; exact pickup is available exclusively to invited eligible accounts in the private offer.
+ const notified=await Promise.all(candidates.map(p=>{
+  const km=pickupDistance(p,j.pickupPoint.coordinates),distance=km===null?'':` · retiro a ${km.toLocaleString('es-AR')} km de vos`;
+  return notice([p.owner],'Solicitud de entrega',`Retiro: ${j.businessName}${distance} · entrega: ${j.destinationArea} · recorrido ${j.distanceKm} km · $ ${j.offeredAmount.toLocaleString('es-AR')}. Abrí para ver la dirección y responder.`,'offer-'+j._id+'-'+(j.offerRound||0),jobUrl(j)).then(()=>true).catch(()=>false);
+ }));
+ return notified.every(Boolean);
 }
 router.post('/jobs',wrap(async(req,res,uid)=>{
  const c=await enabled(),route=await deliveryRoute(req,uid),{business,order}=route;
@@ -241,7 +250,9 @@ router.post('/jobs/:id/retry',wrap(async(req,res,uid)=>{
  if((j.offerRound||0)>=R.MAX_OFFERS-1)throw R.fail(409,'Se agotaron los intentos. Cancelá y creá otra solicitud.');
  const result=await advanceOffer(j,{force:true});if(result.count)scheduleDispatch(result.job);res.json({count:result.count});
 }));
-function jobSummary(j,uid,p){const isRequester=same(j.requester,uid),isCourier=same(j.courierOwner,uid),isParty=isRequester||isCourier;const value={_id:String(j._id),order:j.order?String(j.order):null,candidateCount:j.candidates?.length||0,queuedCount:j.queue?.length||0,declinedCount:j.declined?.length||0,offerRound:j.offerRound||0,offerUntil:j.offerUntil||null,deliveryReportedAt:j.deliveryReportedAt||null,state:j.state==='open'&&new Date(j.expiresAt)<=new Date()?'expired':j.state,businessName:j.businessName,area:j.destinationArea,size:j.size,packageDescription:j.packageDescription,distanceKm:j.distanceKm,durationMinutes:j.durationMinutes,quoteMethod:j.quoteMethod,estimate:j.estimate,offeredAmount:j.offeredAmount,agreedAmount:j.agreedAmount,expiresAt:j.expiresAt,isRequester,isCourier,counteroffers:[],review:j.review,reported:!!j.report?.createdAt};if(isParty&&['open','assigned','picked_up'].includes(j.state)&&R.canSeeAddress(j,uid)&&j.destination&&j.pickup){value.pickup=R.unseal(j.pickup,String(j._id)+':pickup').toString();value.destination=JSON.parse(R.unseal(j.destination,String(j._id)+':destination').toString()).address;}return value;}
+function jobSummary(j,uid,p){const isRequester=same(j.requester,uid),isCourier=same(j.courierOwner,uid),isParty=isRequester||isCourier;const value={_id:String(j._id),order:j.order?String(j.order):null,candidateCount:j.candidates?.length||0,queuedCount:j.queue?.length||0,declinedCount:j.declined?.length||0,offerRound:j.offerRound||0,offerUntil:j.offerUntil||null,deliveryReportedAt:j.deliveryReportedAt||null,state:j.state==='open'&&new Date(j.expiresAt)<=new Date()?'expired':j.state,businessName:j.businessName,area:j.destinationArea,size:j.size,packageDescription:j.packageDescription,distanceKm:j.distanceKm,durationMinutes:j.durationMinutes,quoteMethod:j.quoteMethod,estimate:j.estimate,offeredAmount:j.offeredAmount,agreedAmount:j.agreedAmount,expiresAt:j.expiresAt,isRequester,isCourier,counteroffers:[],review:j.review,reported:!!j.report?.createdAt};if(!isParty&&p&&j.state==='open'&&j.offerUntil&&+new Date(j.offerUntil)>Date.now()&&(j.candidates||[]).some(x=>same(x,p._id))&&R.availabilityState(p,true).canActivate&&j.pickup){
+  value.pickup=R.unseal(j.pickup,String(j._id)+':pickup').toString();value.pickupDistanceKm=pickupDistance(p,j.pickupPoint?.coordinates);
+ }if(isParty&&['open','assigned','picked_up'].includes(j.state)&&R.canSeeAddress(j,uid)&&j.destination&&j.pickup){value.pickup=R.unseal(j.pickup,String(j._id)+':pickup').toString();value.destination=JSON.parse(R.unseal(j.destination,String(j._id)+':destination').toString()).address;}return value;}
 router.get('/jobs',wrap(async(req,res,uid)=>{
  await Job.updateMany({requester:uid,state:'open',expiresAt:{$lte:new Date()}},{$set:{state:'cancelled'},$unset:releaseOpen});const p=await Courier.findOne({owner:uid}).lean();
  const due=await Job.find({...R.jobOpen(),offerUntil:{$lte:new Date()},...(p?.status==='approved'?{}:{$or:[{requester:uid}]})}).limit(5).lean();

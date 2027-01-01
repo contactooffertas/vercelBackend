@@ -80,3 +80,10 @@ test('Dispatch prefers nearby couriers and validates pickup proximity again on a
  assert.ok(routes.includes('nearby(coords,uid,excludeOwners,excludeIds,2)'));
  assert.ok(routes.includes('R.km(p.position.coordinates,j.pickupPoint.coordinates)>(j.offerRadius||R.RADIUS)'));
 });
+
+test('Only a live invited, verified courier receives private pickup details before assignment',()=>{
+ const routes=fs.readFileSync(path.join(__dirname,'../routes/courierRoute.js'),'utf8');
+ assert.ok(routes.includes("(j.candidates||[]).some(x=>same(x,p._id))&&R.availabilityState(p,true).canActivate"));
+ assert.ok(routes.includes("value.pickupDistanceKm=pickupDistance(p,j.pickupPoint?.coordinates)"));
+ assert.ok(routes.includes("R.canSeeAddress(j,uid)&&j.destination&&j.pickup"));
+});
