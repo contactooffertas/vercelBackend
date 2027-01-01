@@ -3,7 +3,8 @@ const mongoose=require("mongoose");
 const Category=require("../models/categoryModel"),Lodging=require("../models/lodgingModel"),Review=require("../models/lodgingReviewModel"),Business=require("../models/businessModel"),ServiceProvider=require("../models/serviceProviderModel"),User=require("../models/userModel");
 const auth=require("../middleware/authMiddleware");
 const {institutions}=require("../utils/lodgingInstitutions");
-const {parseLodgingQuery,queryClause,chooseReference,sortFor,searchStages,canSuggest}=require("../utils/lodgingSearch");
+const {parseLodgingQuery,queryClause,sortFor,canSuggest}=require("../utils/lodgingSearch");
+const {groups,destinationReference,referenceStages,annotate}=require("../utils/lodgingDestinations");
 const {ensureCategories}=require("../utils/searchService");
 const {findForbiddenInObject}=require("../utils/contentPolicy");
 const fail=(status,message)=>Object.assign(new Error(message),{status});
@@ -52,17 +53,25 @@ const ratings=[
  {$set:{rating:{$ifNull:[{$arrayElemAt:["$reviews.rating",0]},0]},reviewCount:{$ifNull:[{$arrayElemAt:["$reviews.reviewCount",0]},0]}}}
 ];
 const project={$project:{name:1,subtype:1,description:1,neighborhood:1,address:1,image:imageURL("front"),photos:V.photoKinds.map(imageURL),location:1,price:1,isStudentFriendly:1,flexible:1,addressVerified:1,business:1,distanceMeters:1,rating:1,reviewCount:1,reviewedAt:1,verifiedUntil:1,updatedAt:1}};
-router.get("/config",wrap(async(req,res)=>{const cat=await activeCategory();res.json({active:!!cat,subcategories:cat?.subcategories||[],institutions:cat?institutions:[]});}));
+router.get("/config",wrap(async(req,res)=>{const cat=await activeCategory();res.json({active:!!cat,subcategories:cat?.subcategories||[],institutions:cat?institutions:[],groups:cat?groups:[]});}));
 router.get("/",wrap(async(req,res)=>{
  const cat=await requiredCategory();
  const q=string(req.query.q,120),specific=string(req.query.institution,100);
  const intent=parseLodgingQuery(q);
  const explicit=specific?institutions.find(i=>i.slug===specific):null;
  if(specific&&!explicit)throw fail(400,"Institución desconocida");
- const {institution,point}=chooseReference(intent,explicit,coordinate(req.query.lat,req.query.lng));
- const student=req.query.student==="1";let requestedSort=string(req.query.sort,30)||(point?"nearest":"recommended");
+ const student=req.query.student!=="0",favoritesOnly=Boolean(req.query.ids);
+ const groupSlug=string(req.query.group,100),group=groups.find(g=>g.slug===groupSlug);
+ if(groupSlug&&!group)throw fail(400,"Zona educativa desconocida");
+ const point=coordinate(req.query.destinationLat,req.query.destinationLng);
+ const label=string(req.query.destinationLabel,180);
+ if(point&&!label)throw fail(400,"Elegí una dirección de destino");
+ const ref=destinationReference({intent,explicit,group,destination:point?{point,label}:null,student,favoritesOnly});
+ if(!ref)return res.json({items:[],more:false,institution:null,reference:null,needsDestination:true,alternatives:false,sort:"nearest"});
+ const hasDistance=ref.mode!=="saved";
+ let requestedSort=string(req.query.sort,30)||(hasDistance?"nearest":"recommended");
  if(!["recommended","nearest","rating","price"].includes(requestedSort))throw fail(400,"Orden inválido");
- if(requestedSort==="nearest"&&!point)requestedSort="recommended";
+ if(requestedSort==="nearest"&&!hasDistance)requestedSort="recommended";
  const unit=string(req.query.unit,10);if(unit&&!["month","night"].includes(unit))throw fail(400,"Unidad inválida");
  if(requestedSort==="price"&&!unit)throw fail(400,"Elegí precio por mes o noche para comparar");
  const allowedSlugs=cat.subcategories.map(x=>x.slug);
@@ -72,7 +81,6 @@ router.get("/",wrap(async(req,res)=>{
  const clause=queryClause(intent,allowedSlugs);if(clause)Object.assign(match,clause);
  if(unit)match["price.unit"]=unit;
  if(req.query.maxPrice!==undefined&&req.query.maxPrice!==""){const max=Number(req.query.maxPrice);if(!unit||!Number.isFinite(max)||max<=0)throw fail(400,"Elegí unidad y un presupuesto válido");match["price.amount"]={$lte:max};}
- const favoritesOnly=Boolean(req.query.ids);
  if(favoritesOnly){const ids=string(req.query.ids,2400).split(",").filter(Boolean);if(ids.length>80)throw fail(400,"Demasiados favoritos");match._id={$in:ids.map(oid)};}
  const limit=Math.max(1,int(req.query.limit,16,30)),page=int(req.query.page,0,100);
  const minRating=req.query.minRating?Math.min(5,Math.max(1,Number(req.query.minRating)||1)):null;
@@ -80,8 +88,8 @@ router.get("/",wrap(async(req,res)=>{
  const run=async(alternatives)=>{
   const filter=alternatives?baseMatch:match;
   // No maxDistance: faraway approved accommodations stay in the results.
-  const stages=searchStages(filter,point);
-  const sort=sortFor(requestedSort,point,alternatives);
+  const stages=referenceStages(filter,ref);
+  const sort=sortFor(requestedSort,hasDistance,alternatives);
   const ordering=sort==="nearest"?{distanceMeters:1}:sort==="price"?{"price.amount":1}:sort==="rating"?{rating:-1,reviewCount:-1}:{...(student?{studentRank:-1}:{}),addressVerified:-1,rating:-1,reviewCount:-1};
   const rows=await Lodging.aggregate([...stages,...publicStages,...ratings,...(!alternatives&&minRating?[{$match:{rating:{$gte:minRating}}}]:[]),studentRank,{$sort:{...ordering,_id:1}},{$skip:page*limit},{$limit:limit+1},project]).option({maxTimeMS:5000});
   return {rows,sort};
@@ -92,7 +100,7 @@ router.get("/",wrap(async(req,res)=>{
  if(!alternatives&&canSuggest({favoritesOnly,hasFilters,page,rows:result.rows})){
   alternatives=true;result=await run(true);
  }
- res.json({items:result.rows.slice(0,limit),more:result.rows.length>limit,institution,alternatives,sort:result.sort});
+ res.json({items:result.rows.slice(0,limit).map(row=>annotate(row,ref)),more:result.rows.length>limit,institution:ref.institution||null,reference:{mode:ref.mode,label:ref.label,institutions:ref.institutions},alternatives,sort:result.sort});
 
 }));
 // Private notifications in the existing bell, across devices.
@@ -237,7 +245,7 @@ router.get('/:id/contact',auth,wrap(async(req,res)=>{
  if(!doc||String(doc.owner)===String(user))throw fail(403,'Contacto no disponible.');
  res.json({participantId:doc.owner});
 }));
-router.get("/:id",wrap(async(req,res)=>res.json(await getPublic(req.params.id))));
+router.get("/:id",wrap(async(req,res)=>res.json(annotate(await getPublic(req.params.id),null))));
 router.get('/:id/reviews',wrap(async(req,res)=>{
  const listing=await getPublic(req.params.id);
  const items=await Review.find({lodging:listing._id,status:'approved',comment:{$exists:true,$ne:''}}).select('rating comment updatedAt -_id').sort({updatedAt:-1}).limit(30).lean();
