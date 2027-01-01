@@ -11,10 +11,10 @@ const same=(a,b)=>String(a)===String(b);
 const actor=async req=>{const uid=id(req.user.id);const account=await User.findOne({_id:uid,verified:true,blocked:{$ne:true}}).select('role').lean();if(!account)throw R.fail(403,'Verificá tu correo y tu cuenta.');if(account.role==='admin'&&!/^\/(admin|notices)(?:\/|$)/.test(req.path))throw R.fail(403,'La cuenta de administración solo puede controlar Cadetería.');return uid;};
 const admin=async uid=>{if(!await isAdminCommerceId(uid))throw R.fail(403,'Solo Super Admin.');};
 const wrap=fn=>[auth,async(req,res)=>{res.set('Cache-Control','private, no-store');try{const uid=await actor(req);if(!take('courier:'+uid+':'+req.method,req.method==='GET'?90:35,req.method==='GET'?60:20))throw R.fail(429,'Esperá un momento.');await fn(req,res,uid);}catch(e){if(!e.status&&e.code!==11000)console.error('[courier]',req.method,req.path,e.name,e.code||'');res.status(e.status||(e.code===11000?409:500)).json({message:e.status?e.message:e.code===11000?'Ya existe un registro o viaje activo.':'No se pudo completar la operación.'});}}];
-const config=async()=>{
+const config=async({kick=true}={})=>{
  const [raw,state]=await Promise.all([Config.findById('main').lean(),PriceState.findById('main').lean()]);
  const c=R.pricingConfig(raw);
- if(c.autoPricing&&(!state?.nextCheckAt||+new Date(state.nextCheckAt)<=Date.now())&&(!state?.leaseUntil||+new Date(state.leaseUntil)<=Date.now()))P.kickPricing();
+ if(kick&&c.autoPricing&&(!state?.nextCheckAt||+new Date(state.nextCheckAt)<=Date.now())&&(!state?.leaseUntil||+new Date(state.leaseUntil)<=Date.now()))P.kickPricing();
  return {...c,...P.snapshot(c,state||{})};
 };
 const enabled=async()=>{const c=await config();if(!c.enabled)throw R.fail(409,'Cadetería todavía no está habilitada por administración.');return c;};
@@ -209,7 +209,16 @@ router.get('/admin',wrap(async(req,res,uid)=>{
  await Promise.all(pending.map(safeRegistrationNotice));
  res.json({profiles,reports,incidents,...(req.query.listOnly==='1'?{}:{config:await config().catch(()=>null)})});
 }));
-router.get('/admin/pricing',wrap(async(req,res,uid)=>{await admin(uid);res.json(await config());}));
+router.get('/admin/pricing',wrap(async(req,res,uid)=>{
+ await admin(uid);
+ // Admin needs a concrete refresh outcome, not merely a scheduled background task.
+ // refreshPricing acquires a database lease and checks its due date before using external APIs.
+ let refresh;
+ try{refresh=await P.refreshPricing();}catch(e){console.warn('[courier-pricing] admin refresh failed',e.name);refresh={status:'error'};}
+ const result=await config({kick:false});
+ if(refresh.status==='error')result.pricing.economyStatus='unavailable';
+ res.json({...result,refreshStatus:refresh.status});
+}));
 router.get('/admin/:courier/identity',wrap(async(req,res,uid)=>{await admin(uid);const p=await Courier.findById(id(req.params.courier)).select('+identity').lean();if(!p||!p.identity)throw R.fail(404,'Identidad no disponible.');try{res.json(privateIdentity(p));}catch{throw R.fail(409,'No se pudo leer la identidad cifrada. No apruebes sin verificar; contactá soporte.');}}));
 router.post('/admin/:courier/report',wrap(async(req,res,uid)=>{
  await admin(uid);const pid=id(req.params.courier),reason=R.text(req.body.reason,5,400),severity=req.body.severity==='standard'?'standard':'serious';
