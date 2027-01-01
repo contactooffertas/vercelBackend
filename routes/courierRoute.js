@@ -46,10 +46,15 @@ async function safeRegistrationNotice(p){try{return await registrationNotice(p);
 
 const ratingStages=[{$lookup:{from:Job.collection.name,localField:'_id',foreignField:'courier',as:'ratings',pipeline:[{$match:{state:'delivered'}},{$group:{_id:null,completedTrips:{$sum:1},rating:{$avg:{$cond:[{$and:[{$gte:['$review.rating',1]},{$lte:['$review.rating',5]}]},'$review.rating',null]}},reviewCount:{$sum:{$cond:[{$and:[{$gte:['$review.rating',1]},{$lte:['$review.rating',5]}]},1,0]}}}}]}},{$set:{completedTrips:{$ifNull:[{$first:'$ratings.completedTrips'},0]},rating:{$ifNull:[{$first:'$ratings.rating'},0]},reviewCount:{$ifNull:[{$first:'$ratings.reviewCount'},0]}}},{$project:{ratings:0,identity:0,dniHash:0,plateHash:0,phone:0,position:0,paymentReference:0,availabilityToken:0}}];
 async function stats(pid){const [row]=await Courier.aggregate([{$match:{_id:pid}},...ratingStages]).option({maxTimeMS:5000});return {rating:row?.rating||0,reviewCount:row?.reviewCount||0,...R.reputation(row?.completedTrips||0)};}
-async function nearby(coords,uid,excludeOwners=[],excludeIds=[]){
+async function nearby(coords,uid,excludeOwners=[],excludeIds=[],radius=R.RADIUS){
  await Promise.all([Courier.init(),Job.init()]);
- const rows=await Courier.aggregate([{$geoNear:{near:{type:'Point',coordinates:coords},key:'position',distanceField:'meters',maxDistance:R.RADIUS*1000,spherical:true,query:{...R.eligible(),owner:{$nin:[uid,...excludeOwners]},...(excludeIds.length?{_id:{$nin:excludeIds}}:{})}}},{$lookup:{from:User.collection.name,localField:'owner',foreignField:'_id',as:'account',pipeline:[{$match:{verified:true,blocked:{$ne:true},role:{$ne:'admin'}}},{$project:{_id:1}}]}},{$match:{'account.0':{$exists:true}}},{$lookup:{from:Job.collection.name,localField:'_id',foreignField:'activeCourier',as:'busy',pipeline:[{$limit:1},{$project:{_id:1}}]}},{$match:{'busy.0':{$exists:false}}},{$limit:150},{$facet:{count:[{$count:'n'}],items:[{$sample:{size:8}},...ratingStages]}}]).option({maxTimeMS:5000});
+ const rows=await Courier.aggregate([{$geoNear:{near:{type:'Point',coordinates:coords},key:'position',distanceField:'meters',maxDistance:radius*1000,spherical:true,query:{...R.eligible(),owner:{$nin:[uid,...excludeOwners]},...(excludeIds.length?{_id:{$nin:excludeIds}}:{})}}},{$lookup:{from:User.collection.name,localField:'owner',foreignField:'_id',as:'account',pipeline:[{$match:{verified:true,blocked:{$ne:true},role:{$ne:'admin'}}},{$project:{_id:1}}]}},{$match:{'account.0':{$exists:true}}},{$lookup:{from:Job.collection.name,localField:'_id',foreignField:'activeCourier',as:'busy',pipeline:[{$limit:1},{$project:{_id:1}}]}},{$match:{'busy.0':{$exists:false}}},{$limit:150},{$facet:{count:[{$count:'n'}],items:[{$limit:12},{$sample:{size:8}},...ratingStages]}}]).option({maxTimeMS:5000});
  return {count:rows[0]?.count[0]?.n||0,items:rows[0]?.items||[]};
+}
+async function dispatchNearby(coords,uid,excludeOwners=[],excludeIds=[]){
+ const close=await nearby(coords,uid,excludeOwners,excludeIds,2);
+ if(close.items.length)return {...close,radius:2};
+ return {...await nearby(coords,uid,excludeOwners,excludeIds,R.RADIUS),radius:R.RADIUS};
 }
 async function businessFor(req,uid){
  const orderId=req.body?.orderId;let order=null,business;
@@ -182,14 +187,14 @@ router.post('/jobs',wrap(async(req,res,uid)=>{
  const estimate=d.quoteToken?R.readQuote(d.quoteToken,uid,routeKey(route,size)):await estimateWithDemand(route.coords,route.destination,size,c,result.count);
  // Old clients can continue only if they submit the calculated amount, never an arbitrary one.
  if(d.amount!==estimate.amount)throw R.fail(409,'El envío debe comenzar con el precio calculado. Volvé a calcular y confirmá.');
- const offer=estimate.amount;let candidates=result.items;
+ const offer=estimate.amount,dispatch=await dispatchNearby(route.coords,uid,route.excludeOwners);let candidates=dispatch.items;
  if(d.target){const target=id(d.target),targeted=await Courier.findOne({_id:target,...R.eligible(),owner:{$nin:[uid,...route.excludeOwners]},position:{$near:{$geometry:{type:'Point',coordinates:route.coords},$maxDistance:R.RADIUS*1000}}}).lean();
   if(!targeted||await Job.exists({activeCourier:targeted._id})||!await User.exists({_id:targeted.owner,verified:true,blocked:{$ne:true},role:{$ne:'admin'}}))throw R.fail(409,'El cadete elegido no está disponible cerca del retiro. Elegí otro o enviá a varios.');
   candidates=[targeted,...candidates.filter(x=>!same(x._id,targeted._id))];
  }
  if(!candidates.length)throw R.fail(409,'No hay cadetes disponibles cerca del retiro.');
- const initial=d.target?candidates.slice(0,1):candidates,queued=d.target?candidates.slice(1):[];
- const _id=new mongoose.Types.ObjectId(),scope=String(_id),data={_id,...lock,...(order?{order:order._id,buyer:order.user,seller:business.owner,business:business._id}:{buyer:uid}),requester:uid,businessName:pickupArea,pickup:R.seal(Buffer.from(route.pickup),scope+':pickup'),destination:R.seal(Buffer.from(JSON.stringify({address,coordinates:route.destination})),scope+':destination'),pickupPoint:{type:'Point',coordinates:route.coords},destinationArea:area,size,packageDescription:description,distanceKm:estimate.distanceKm,durationMinutes:estimate.durationMinutes,quoteMethod:estimate.method,quoteVersion:estimate.quoteVersion,marketReference:estimate.marketReference,pricingEconomyFactor:estimate.pricingEconomyFactor,pricingMarketFactor:estimate.pricingMarketFactor,estimate:offer,offeredAmount:offer,expiresAt:new Date(+now+R.OFFER_MS),offerUntil:R.offerDeadline(now,new Date(+now+R.OFFER_MS)),candidates:initial.map(x=>x._id),queue:queued.map(x=>x._id),termsVersion:R.TERMS,acceptedAt:now};
+ const initial=d.target?candidates.slice(0,1):candidates,queued=d.target?candidates.slice(1):[],offerStart=new Date();
+ const _id=new mongoose.Types.ObjectId(),scope=String(_id),data={_id,...lock,...(order?{order:order._id,buyer:order.user,seller:business.owner,business:business._id}:{buyer:uid}),requester:uid,businessName:pickupArea,pickup:R.seal(Buffer.from(route.pickup),scope+':pickup'),destination:R.seal(Buffer.from(JSON.stringify({address,coordinates:route.destination})),scope+':destination'),pickupPoint:{type:'Point',coordinates:route.coords},destinationArea:area,size,packageDescription:description,distanceKm:estimate.distanceKm,durationMinutes:estimate.durationMinutes,quoteMethod:estimate.method,quoteVersion:estimate.quoteVersion,marketReference:estimate.marketReference,pricingEconomyFactor:estimate.pricingEconomyFactor,pricingMarketFactor:estimate.pricingMarketFactor,estimate:offer,offeredAmount:offer,expiresAt:new Date(+now+R.OFFER_MS),offerUntil:R.offerDeadline(offerStart,new Date(+now+R.OFFER_MS)),offerRadius:d.target?R.RADIUS:dispatch.radius,candidates:initial.map(x=>x._id),queue:queued.map(x=>x._id),termsVersion:R.TERMS,acceptedAt:now};
  let j;const session=await mongoose.startSession();try{await session.withTransaction(async()=>{if(order){const r=await Order.updateOne({_id:order._id,status:'confirmed'},{$set:{deliveryMode:'courier'}},{session});if(!r.matchedCount)throw R.fail(409,'El pedido cambió de estado.');}[j]=await Job.create([data],{session});});}finally{await session.endSession();}
  const notified=await offerNotice(j,initial);scheduleDispatch(j);await notice([uid],'Solicitud enviada','Los cadetes invitados tienen 30 segundos para responder. Solo uno puede tomar el viaje.','request-created-'+j._id,jobUrl(j)).catch(()=>{});res.status(201).json({id:j._id,notified});
 }));
@@ -200,16 +205,16 @@ async function advanceOffer(j,{force=false}={}){
  if(!force&&j.offerUntil&&+new Date(j.offerUntil)>+now)return {count:0};
  const excluded=[...(j.declined||[]),...previous];
  const filter={_id:j._id,...R.jobOpen(now),candidates:previous,...(j.offerUntil?{offerUntil:j.offerUntil}:{offerUntil:{$exists:false}}),...(round?{offerRound:round}:{$or:[{offerRound:0},{offerRound:{$exists:false}}]})};
- let next=[];
+ let next=[],radius=R.RADIUS;
  if(round<R.MAX_OFFERS-1&&await serviceEnabled()){
+  const result=await dispatchNearby(j.pickupPoint.coordinates,j.requester,[j.buyer,j.seller].filter(Boolean),excluded);radius=result.radius;
   const queued=(j.queue||[]).filter(x=>!excluded.some(e=>same(e,x)));
-  const eligible=queued.length?await Courier.find({_id:{$in:queued},...R.eligible(),owner:{$nin:[j.requester,j.buyer,j.seller].filter(Boolean)},position:{$geoWithin:{$centerSphere:[j.pickupPoint.coordinates,R.RADIUS/6371]}}}).lean():[];
+  const eligible=queued.length?await Courier.find({_id:{$in:queued},...R.eligible(),owner:{$nin:[j.requester,j.buyer,j.seller].filter(Boolean)},position:{$geoWithin:{$centerSphere:[j.pickupPoint.coordinates,radius/6371]}}}).lean():[];
   for(const pid of queued){const p=eligible.find(x=>same(x._id,pid));if(p&&!await Job.exists({activeCourier:p._id})&&await User.exists({_id:p.owner,verified:true,blocked:{$ne:true},role:{$ne:'admin'}}))next.push(p);if(next.length>=8)break;}
-  if(next.length<8){const result=await nearby(j.pickupPoint.coordinates,j.requester,[j.buyer,j.seller].filter(Boolean),[...excluded,...next.map(x=>x._id)]);next.push(...result.items.slice(0,8-next.length));}
-
+  if(next.length<8)next.push(...result.items.filter(x=>!next.some(p=>same(p._id,x._id))).slice(0,8-next.length));
  }
- const deadline=next.length?R.offerDeadline(now,j.expiresAt):null;
- const saved=await Job.findOneAndUpdate(filter,{$set:{candidates:next.map(x=>x._id),queue:[],counteroffers:[],...(deadline?{offerUntil:deadline}:{})},...(!deadline?{$unset:{offerUntil:1}}:{}),$addToSet:{declined:{$each:previous}},$inc:{offerRound:1}},{new:true}).lean();
+ const deadline=next.length?R.offerDeadline(new Date(),j.expiresAt):null;
+ const saved=await Job.findOneAndUpdate(filter,{$set:{candidates:next.map(x=>x._id),queue:[],counteroffers:[],...(deadline?{offerUntil:deadline,offerRadius:radius}:{})},...(!deadline?{$unset:{offerUntil:1}}:{}),$addToSet:{declined:{$each:previous}},$inc:{offerRound:1}},{new:true}).lean();
  if(!saved)return {count:0,changed:true};
  if(next.length){
   await offerNotice(saved,next);await notice([j.requester],'Buscando otro cadete','Ampliamos la solicitud a los cadetes disponibles de la zona.','next-'+saved._id+'-'+saved.offerRound,jobUrl(saved)).catch(()=>{});
@@ -250,7 +255,7 @@ async function assign(jobId,courierId){
  try{await session.withTransaction(async()=>{
  const j=await Job.findOne({_id:jobId,...R.activeOffer(),candidates:courierId}).session(session).lean();if(!j)throw R.fail(409,'El viaje ya no está disponible.');
  const p=await Courier.findOne({_id:courierId,...R.eligible()}).session(session).lean();if(!p||await Job.exists({activeCourier:courierId}).session(session)||!await User.exists({_id:p.owner,verified:true,blocked:{$ne:true},role:{$ne:'admin'}}).session(session))throw R.fail(409,'El cadete ya no está disponible.');
- if(R.km(p.position.coordinates,j.pickupPoint.coordinates)>R.RADIUS)throw R.fail(409,'El cadete ya no está cerca del retiro.');
+ if(R.km(p.position.coordinates,j.pickupPoint.coordinates)>(j.offerRadius||R.RADIUS))throw R.fail(409,'El cadete ya no está cerca del retiro.');
  if(j.order&&!await Order.exists({_id:j.order,status:'confirmed'}).session(session))throw R.fail(409,'El pedido cambió de estado.');
  const agreed=j.estimate;if(!Number.isSafeInteger(agreed)||agreed!==j.offeredAmount)throw R.fail(409,'El precio no es válido. Solicitá una cotización nueva.');
  await Courier.updateOne({_id:courierId},{$inc:{assignmentVersion:1}},{session});

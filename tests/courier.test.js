@@ -74,3 +74,9 @@ test('Handoff and proof enforce assigned courier, no normal cancellation after p
  assert.ok(routes.includes("R.seal(photo,String(jid)+':delivery')"));
  assert.ok(routes.includes("DeliveryProof.findOne({job:jid,expiresAt:{$gt:new Date()}})"));
 });
+
+test('Dispatch prefers nearby couriers and validates pickup proximity again on acceptance',()=>{
+ const routes=fs.readFileSync(path.join(__dirname,'../routes/courierRoute.js'),'utf8');
+ assert.ok(routes.includes('nearby(coords,uid,excludeOwners,excludeIds,2)'));
+ assert.ok(routes.includes('R.km(p.position.coordinates,j.pickupPoint.coordinates)>(j.offerRadius||R.RADIUS)'));
+});
