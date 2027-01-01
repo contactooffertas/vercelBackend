@@ -3,10 +3,10 @@ const m=require('mongoose'),{Schema}=m, O=Schema.Types.ObjectId;
 const point=new Schema({type:{type:String,enum:['Point'],required:true},coordinates:{type:[Number],required:true}},{_id:false});
 const sealed=new Schema({data:Buffer,iv:Buffer,tag:Buffer},{_id:false});
 const profile=new Schema({
- owner:{type:O,required:true,unique:true},publicId:{type:String,required:true,unique:true},displayName:String,vehicle:{type:String,enum:['motorcycle','bicycle']},vehicleDescription:String,phone:String,
+ owner:{type:O,required:true,unique:true},publicId:{type:String,required:true,unique:true},displayName:String,vehicle:{type:String,enum:['motorcycle','bicycle']},vehicleDescription:String,phone:String,bio:{type:String,maxLength:240},
  dniHash:{type:String,required:true,unique:true,select:false},plateHash:{type:String,unique:true,sparse:true,select:false},identity:{type:sealed,select:false},
- status:{type:String,enum:['draft','pending','approved','rejected','banned'],default:'draft'},reviewNote:String,reviewedAt:Date,approvedUntil:Date,reviewer:O,
- shareIdentity:Boolean,termsVersion:String,consentedAt:Date,paidUntil:Date,paymentReference:String,available:{type:Boolean,default:false},position:{type:point,default:undefined},lastSeen:Date,
+ status:{type:String,enum:['draft','pending','approved','rejected','banned','removed'],default:'draft'},reviewNote:String,submittedAt:Date,retiredAt:Date,reviewedAt:Date,approvedUntil:Date,reviewer:O,
+ shareIdentity:Boolean,termsVersion:String,consentedAt:Date,paidUntil:Date,paymentReference:String,available:{type:Boolean,default:false},availabilityToken:{type:String,select:false},position:{type:point,default:undefined},lastSeen:Date,
  assignmentVersion:{type:Number,default:0}
 },{timestamps:true});
 profile.index({position:'2dsphere'});profile.index({status:1,paidUntil:1,lastSeen:1});
@@ -15,11 +15,13 @@ evidence.index({courier:1,kind:1},{unique:true});evidence.index({expiresAt:1},{e
 const job=new Schema({order:{type:O,required:true},activeOrder:{type:O,default:undefined},requester:{type:O,required:true},buyer:O,seller:O,business:O,businessName:String,
  state:{type:String,enum:['open','assigned','picked_up','delivered','cancelled'],default:'open'},pickup:{type:sealed,select:false},destination:{type:sealed,select:false},pickupPoint:point,destinationArea:String,size:String,packageDescription:String,
  distanceKm:Number,durationMinutes:Number,quoteMethod:String,quoteVersion:Number,marketReference:Number,pricingEconomyFactor:Number,pricingMarketFactor:Number,estimate:Number,offeredAmount:Number,agreedAmount:Number,expiresAt:Date,candidates:[O],courier:O,courierOwner:O,activeCourier:{type:O,default:undefined},assignedAt:Date,pickedUpAt:Date,deliveredAt:Date,
- counteroffers:[{courier:O,amount:Number,createdAt:Date}],termsVersion:String,acceptedAt:Date,review:{rating:Number,comment:String,createdAt:Date},report:{reason:String,createdAt:Date,status:String}
+ counteroffers:[{courier:O,amount:Number,createdAt:Date}],termsVersion:String,acceptedAt:Date,review:{rating:Number,comment:String,createdAt:Date},report:{reason:String,createdAt:Date,status:String,severity:{type:String,enum:['standard','serious']}}
 },{timestamps:true});
 job.index({pickupPoint:'2dsphere',state:1,expiresAt:1});job.index({activeOrder:1},{unique:true,sparse:true});job.index({activeCourier:1},{unique:true,sparse:true});job.index({candidates:1,state:1,expiresAt:1});job.index({requester:1,createdAt:-1});job.index({courierOwner:1,createdAt:-1});job.index({courier:1,'review.rating':1});job.index({state:1,quoteVersion:1,deliveredAt:-1});
 const config=new Schema({_id:String,base:Number,perKm:Number,perMinute:Number,small:Number,medium:Number,large:Number,autoPricing:{type:Boolean,default:true},enabled:{type:Boolean,default:false}},{timestamps:true});
 const pricingEvent=new Schema({at:Date,kind:String,period:String,before:Number,after:Number,observed:Number,applied:Number,target:Number,samples:Number},{_id:false});
 const priceState=new Schema({_id:String,economyFactor:{type:Number,default:1},marketFactor:{type:Number,default:1},period:String,generalIndex:Number,transportIndex:Number,economyStatus:String,marketStatus:String,marketSamples:Number,marketBuyers:Number,marketCouriers:Number,lastCheckedAt:Date,nextCheckAt:Date,lastMarketCheckAt:Date,lease:String,leaseUntil:Date,history:{type:[pricingEvent],default:[]}},{timestamps:true});
 const payment=new Schema({courier:{type:O,required:true},reference:{type:String,required:true,unique:true},amount:Number,paidUntil:Date,admin:O},{timestamps:true});
-module.exports={Courier:m.model('CourierProfile',profile),Evidence:m.model('CourierEvidence',evidence),Job:m.model('CourierJob',job),Config:m.model('CourierConfig',config),PriceState:m.model('CourierPriceState',priceState),Payment:m.model('CourierPayment',payment)};
+const incident=new Schema({courier:{type:O,required:true,index:true},reporter:O,reason:{type:String,required:true},severity:{type:String,enum:['standard','serious'],required:true},status:{type:String,enum:['pending','reviewed'],default:'pending'},resolvedAt:Date,resolver:O},{timestamps:true});
+incident.index({courier:1,status:1,severity:1});
+module.exports={Incident:m.model('CourierIncident',incident),Courier:m.model('CourierProfile',profile),Evidence:m.model('CourierEvidence',evidence),Job:m.model('CourierJob',job),Config:m.model('CourierConfig',config),PriceState:m.model('CourierPriceState',priceState),Payment:m.model('CourierPayment',payment)};
