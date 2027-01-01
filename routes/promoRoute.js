@@ -11,7 +11,7 @@ const {editable,hasAccepted,participantCount,publicStage,noticeAllowed}=require(
 const themes=['clasico','oceano','grafito','cobre','marfil'];
 const wrap=fn=>async(req,res)=>{try{await connect();await fn(req,res);}catch(e){console.warn("[promo]",req.method,req.path,e.status||e.code||500,e.status?e.message:"");res.status(e.status|| (e.code===11000?409:500)).json({message:e.status?e.message:e.code===11000?'Ya hay una campaña activa.':'No se pudo completar la operación.'});}};
 async function superAdmin(req){if(!await isAdminCommerceId(req.user.id))throw Object.assign(new Error('Solo administración oficial.'),{status:403});}
-const dto=(c,entries=[])=>c?{id:c._id,type:c.type,status:c.status,test:c.test,min_products_trigger:c.min_products_trigger,count:c.entries.length,participantCount:participantCount(c),pausedAt:c.pausedAt,createdAt:c.createdAt,updatedAt:c.updatedAt,live_starts_at:c.live_starts_at,ends_at:c.ends_at,entries,serverNow:Date.now()}:null;
+const dto=(c,entries=[])=>c?{id:c._id,type:c.type,status:c.status,test:c.test,min_products_trigger:c.min_products_trigger,count:c.entries.length,participantCount:participantCount(c),pausedAt:c.pausedAt,createdAt:c.createdAt,updatedAt:c.updatedAt,live_starts_at:c.live_starts_at,ends_at:c.ends_at,visuals:c.visuals,archivedAt:c.archivedAt,entries,serverNow:Date.now()}:null;
 router.get('/public',wrap(async(req,res)=>{
   res.set('Cache-Control','no-store');
   const c=await service.readPublic();
@@ -33,10 +33,10 @@ router.get('/public/announcement',wrap(async(req,res)=>{
   res.set('Cache-Control','no-store');
   const now=Date.now();
   let c=await Campaign.findOne({slot:'real',test:false,status:{$in:['RECRUITING','COUNTDOWN_24H','LIVE']},pausedAt:{$exists:false},ends_at:{$gt:new Date(now)}})
-    .select('type status test pausedAt live_starts_at ends_at').lean();
+    .select('type status test pausedAt live_starts_at ends_at visuals').lean();
   if(c?.status==='COUNTDOWN_24H'&&c.live_starts_at&&+c.live_starts_at<=now)c=await service.refresh();
   if(!c||c.test||c.pausedAt||!['RECRUITING','COUNTDOWN_24H','LIVE'].includes(c.status)||+c.ends_at<=Date.now())return res.json(null);
-  return res.json({id:String(c._id),type:c.type,status:c.status,test:false,live_starts_at:c.live_starts_at,ends_at:c.ends_at,serverNow:Date.now()});
+  return res.json({id:String(c._id),type:c.type,status:c.status,test:false,live_starts_at:c.live_starts_at,ends_at:c.ends_at,visuals:c.visuals,serverNow:Date.now()});
 }));
 const eligibleBusiness=userId=>Business.findOne({owner:userId,blocked:{$ne:true},suspended:{$ne:true}}).select('_id');
 const active=c=>c&&c.status!=='ENDED'?c:null;
@@ -88,13 +88,26 @@ router.put('/theme',auth,wrap(async(req,res)=>{
 }));
 router.get('/admin',auth,wrap(async(req,res)=>{
  await superAdmin(req);const real=await service.refresh();const test=await service.refresh('test');
- const history=await Campaign.find({test:{$ne:true}}).sort({createdAt:-1}).limit(50);
+ const history=await Campaign.find({test:{$ne:true},archivedAt:{$exists:false}}).sort({createdAt:-1}).limit(50);
+ const archived=await Campaign.find({test:{$ne:true},archivedAt:{$exists:true}}).sort({archivedAt:-1}).limit(20);
  const noticeStats=await require("../utils/promoNotice").recruitmentStats(active(real));
  res.set("Cache-Control","no-store");
- res.json({real:dto(active(real)),test:dto(active(test),test?.entries),noticeStats,history:history.map(c=>({...dto(c),controls:c.controls}))});
+ res.json({real:dto(active(real)),test:dto(active(test),test?.entries),noticeStats,history:history.map(c=>({...dto(c),controls:c.controls})),archived:archived.map(c=>dto(c))});
 }));
 router.post('/admin',auth,wrap(async(req,res)=>{
  await superAdmin(req);const c=await service.start(req.user.id,{...req.body,test:req.body.test===true});if(!c.test)dispatchSoon();res.status(201).json(dto(c));
+}));
+router.patch('/admin/:id',auth,wrap(async(req,res)=>{
+ await superAdmin(req);if(!/^[a-f0-9]{24}$/i.test(req.params.id))return res.status(400).json({message:'Campaña inválida.'});
+ const c=await service.editCampaign(req.user.id,req.params.id,req.body);res.json(dto(c,c.test?c.entries:[]));if(!c.test)dispatchSoon();
+}));
+router.delete('/admin/:id',auth,wrap(async(req,res)=>{
+ await superAdmin(req);if(!/^[a-f0-9]{24}$/i.test(req.params.id))return res.status(400).json({message:'Campaña inválida.'});
+ const c=await service.archiveCampaign(req.user.id,req.params.id);res.json(dto(c));
+}));
+router.post('/admin/restore/:id',auth,wrap(async(req,res)=>{
+ await superAdmin(req);if(!/^[a-f0-9]{24}$/i.test(req.params.id))return res.status(400).json({message:'Campaña inválida.'});
+ const c=await service.archiveCampaign(req.user.id,req.params.id,true);res.json(dto(c));
 }));
 router.post('/admin/control/:id',auth,wrap(async(req,res)=>{
  await superAdmin(req);const c=await service.control(req.user.id,req.params.id,req.body.action);res.json(dto(c));if(req.body.action==='resume')dispatchSoon();
@@ -109,3 +122,4 @@ router.get('/tick',wrap(async(req,res)=>{
  await service.refresh();await service.refresh('test');await require('../utils/promoNotice').dispatch();res.json({ok:true});
 }));
 module.exports=router;
+

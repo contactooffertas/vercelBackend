@@ -20,8 +20,15 @@ const campaign=new Schema({
   entries:[entry],
   participants:[{_id:false,business:Schema.Types.ObjectId,owner:Schema.Types.ObjectId,acceptedAt:Date,termsVersion:String}],
   pausedAt:Date,
+  visuals:{
+    normal:{type:String,enum:['capi-celebra','capi-black','capi-cyber','capi-reloj']},
+    urgent:{type:String,enum:['capi-celebra','capi-black','capi-cyber','capi-reloj']},
+    window:{type:String,enum:['start','end','both']}
+  },
+  archivedAt:Date,
   controls:[{_id:false,action:String,at:Date,by:Schema.Types.ObjectId}],
   notices:[{stage:String,cursor:Schema.Types.ObjectId,done:Boolean,leaseUntil:Date,leaseId:String}]
 },{timestamps:true,collection:'promo_campaigns'});
 campaign.index({slot:1},{unique:true,partialFilterExpression:{slot:{$exists:true}}});
 module.exports=mongoose.model('PromoCampaign',campaign);
+
