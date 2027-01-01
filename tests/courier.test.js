@@ -12,7 +12,7 @@ test('Availability requires positive review, fee, consent and recent location',(
 test('Monthly fee and renewal preserve paid time',()=>{const now=new Date('2026-12-31T12:00:00Z');assert.equal(r.FEE,10000);assert.equal(+r.monthEnd(null,now),+now+30*r.DAY);assert.equal(+r.monthEnd(new Date(+now+5*r.DAY),now),+now+35*r.DAY)});
 test('Precise address not disclosed to unassigned couriers',()=>{const j={requester:'customer',courierOwner:'driver',state:'open'};assert.ok(r.canSeeAddress(j,'customer'));assert.equal(r.canSeeAddress(j,'driver'),false);assert.equal(r.canSeeAddress({...j,state:'assigned'},'other'),false);assert.equal(r.canSeeAddress({...j,state:'assigned'},'driver'),true)});
 test('Required evidence by transport',()=>{assert.equal(r.proofKinds('bicycle').length,4);assert.equal(r.proofKinds('motorcycle').length,7);assert.ok(r.proofKinds('motorcycle').includes('insurance'));assert.ok(!r.proofKinds('bicycle').includes('license'))});
-test('Assignment contract uses database transactions and unique active locks',()=>{const routes=fs.readFileSync(path.join(__dirname,'../routes/courierRoute.js'),'utf8'),models=fs.readFileSync(path.join(__dirname,'../models/courierModels.js'),'utf8');assert.match(routes,/session\.withTransaction/);assert.match(routes,/\$set:\{state:'assigned',courier:p\._id,courierOwner:p\.owner,activeCourier:p\._id/);assert.match(routes,/Job\.findOneAndUpdate\(\{_id:j\._id,\.\.\.R\.jobOpen\(\)\}/);assert.match(models,/job\.index\(\{activeOrder:1\},\{unique:true,sparse:true\}\)/);assert.match(models,/job\.index\(\{activeCourier:1\},\{unique:true,sparse:true\}\)/);assert.match(models,/dniHash:\{type:String,required:true,unique:true,select:false\}/);});
+test('Assignment contract uses database transactions and unique active locks',()=>{const routes=fs.readFileSync(path.join(__dirname,'../routes/courierRoute.js'),'utf8'),models=fs.readFileSync(path.join(__dirname,'../models/courierModels.js'),'utf8');assert.match(routes,/session\.withTransaction/);assert.match(routes,/\$set:\{state:'assigned',courier:p\._id,courierOwner:p\.owner,activeCourier:p\._id/);assert.match(routes,/Job\.findOneAndUpdate\(\{_id:j\._id,\.\.\.R\.activeOffer\(\)/);assert.match(models,/job\.index\(\{activeOrder:1\},\{unique:true,sparse:true\}\)/);assert.match(models,/job\.index\(\{activeCourier:1\},\{unique:true,sparse:true\}\)/);assert.match(models,/dniHash:\{type:String,required:true,unique:true,select:false\}/);});
 test('Reputation levels use exact confirmed trip thresholds',()=>{
  for(const [n,level] of [[0,'Inicial'],[99,'Inicial'],[100,'Plata'],[299,'Plata'],[300,'Oro'],[499,'Oro'],[500,'Rubí'],[799,'Rubí'],[800,'Zafiro'],[999,'Zafiro'],[1000,'Diamante'],[10000,'Diamante']])assert.equal(r.reputation(n).level,level);
  assert.equal(r.reputation(100).nextAt,300);assert.equal(r.reputation(1000).nextAt,null);assert.equal(r.reputation(1000).progress,100);
@@ -41,4 +41,49 @@ test('Availability distinguishes missing fee, overdue fee, document expiry and g
 test('Saving rates never changes the independent availability switch',()=>{
  assert.equal(Object.hasOwn(r.rateUpdate({...r.defaults,enabled:false,autoPricing:true}),'enabled'),false);
  assert.throws(()=>r.rateUpdate({enabled:true}));
+});
+
+test('Only a live offer can be accepted; 30 second deadline never extends past the job',()=>{
+ const now=new Date('2026-12-31T12:00:00Z');assert.equal(r.OFFER_WINDOW,30000);
+ assert.equal(+r.offerDeadline(now,new Date(+now+60000)),+now+30000);
+ assert.equal(+r.offerDeadline(now,new Date(+now+5000)),+now+5000);
+ assert.deepEqual(r.activeOffer(now),{state:'open',expiresAt:{$gt:now},offerUntil:{$gt:now}});
+});
+test('Signed quote locks price, user, route, package and expiry',()=>{
+ const now=Date.now(),q={amount:3000,marketReference:2800,distanceKm:1.2},key=JSON.stringify([[-60.65,-32.95],[-60.64,-32.94],'small']);
+ const token=r.signQuote('alice',key,q,now);
+ assert.deepEqual(r.readQuote(token,'alice',key,now+1000),q);
+ assert.throws(()=>r.readQuote(token,'bob',key,now));
+ assert.throws(()=>r.readQuote(token,'alice',key+'different',now));
+ assert.throws(()=>r.readQuote(token,'alice',key,now+r.QUOTE_MS));
+ const [payload,sig]=token.split('.');const decoded=JSON.parse(Buffer.from(payload,'base64url'));decoded.estimate.amount=100;
+ assert.throws(()=>r.readQuote(Buffer.from(JSON.stringify(decoded)).toString('base64url')+'.'+sig,'alice',key,now));
+});
+test('Standalone requests and priority then timed groups cannot double-assign or negotiate',()=>{
+ const routes=fs.readFileSync(path.join(__dirname,'../routes/courierRoute.js'),'utf8'),models=fs.readFileSync(path.join(__dirname,'../models/courierModels.js'),'utf8');
+ for(const fragment of ['job.index({activeRequester:1},{unique:true,sparse:true})','offerUntil:Date'])assert.ok(models.includes(fragment));
+ for(const fragment of ['candidates:initial.map(x=>x._id)','candidates:next.map(x=>x._id)','offerUntil:{$gt:new Date(),$eq:j.offerUntil}','R.readQuote(d.quoteToken,uid,routeKey(route,size))','d.amount!==estimate.amount','Solo se puede aceptar o rechazar',"state:'delivery_reported'"])assert.ok(routes.includes(fragment),fragment);
+ assert.ok(routes.includes("state:'picked_up'"));assert.ok(routes.includes("DeliveryProof.create"));
+});
+
+test('Handoff and proof enforce assigned courier, no normal cancellation after pickup',()=>{
+ const routes=fs.readFileSync(path.join(__dirname,'../routes/courierRoute.js'),'utf8');
+ assert.ok(routes.includes("requester:uid,state:{$in:['open','assigned']}"));
+ assert.ok(routes.includes("courierOwner:uid,state:'picked_up'"));
+ assert.ok(routes.includes("requester:uid,state:'delivery_reported'"));
+ assert.ok(routes.includes("R.seal(photo,String(jid)+':delivery')"));
+ assert.ok(routes.includes("DeliveryProof.findOne({job:jid,expiresAt:{$gt:new Date()}})"));
+});
+
+test('Dispatch prefers nearby couriers and validates pickup proximity again on acceptance',()=>{
+ const routes=fs.readFileSync(path.join(__dirname,'../routes/courierRoute.js'),'utf8');
+ assert.ok(routes.includes('nearby(coords,uid,excludeOwners,excludeIds,2)'));
+ assert.ok(routes.includes('R.km(p.position.coordinates,j.pickupPoint.coordinates)>(j.offerRadius||R.RADIUS)'));
+});
+
+test('Only a live invited, verified courier receives private pickup details before assignment',()=>{
+ const routes=fs.readFileSync(path.join(__dirname,'../routes/courierRoute.js'),'utf8');
+ assert.ok(routes.includes("(j.candidates||[]).some(x=>same(x,p._id))&&R.availabilityState(p,true).canActivate"));
+ assert.ok(routes.includes("value.pickupDistanceKm=pickupDistance(p,j.pickupPoint?.coordinates)"));
+ assert.ok(routes.includes("R.canSeeAddress(j,uid)&&j.destination&&j.pickup"));
 });

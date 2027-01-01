@@ -29,6 +29,22 @@ function estimate(a,b,size,rates=defaults,supply=0,demand=0,marketFactor=1){
  return {...priceForRoute(distance,duration,size,rates,supply,demand,marketFactor),method:'estimated-route',straightLineKm:Math.round(straight*100)/100};
 }
 function amount(v){if(typeof v!=='number'||!Number.isSafeInteger(v)||v<100||v>500000)throw fail(400,'Ingresá un monto válido en pesos.');return v;}
+// The initial offer is the server quote, fixed for the entire dispatch.
+const OFFER_WINDOW=30000,MAX_OFFERS=8,QUOTE_MS=5*60000;
+function activeOffer(now=new Date()){return {...jobOpen(now),offerUntil:{$gt:now}};}
+function offerDeadline(now=new Date(),expiresAt){return new Date(Math.min(+now+OFFER_WINDOW,+new Date(expiresAt)));}
+function signQuote(uid,route,estimate,now=Date.now()){
+ const payload=Buffer.from(JSON.stringify({uid:String(uid),route:fingerprint("quote-route-v1",route),estimate,expires:now+QUOTE_MS})).toString('base64url');
+ return payload+'.'+fingerprint('quote-v1',payload);
+}
+function readQuote(token,uid,route,now=Date.now()){
+ if(typeof token!=='string'||token.length>8000)throw fail(409,'Volvé a calcular el precio del envío.');
+ const [payload,sig,...extra]=token.split('.');
+ if(!payload||!sig||extra.length||!/^([a-f0-9]{64})$/.test(sig)||!crypto.timingSafeEqual(Buffer.from(sig,'hex'),Buffer.from(fingerprint('quote-v1',payload),'hex')))throw fail(409,'Volvé a calcular el precio del envío.');
+ let data;try{data=JSON.parse(Buffer.from(payload,'base64url').toString());}catch{throw fail(409,'Volvé a calcular el precio del envío.');}
+ if(data.uid!==String(uid)||data.route!==fingerprint("quote-route-v1",route)||!Number.isFinite(data.expires)||data.expires<=now||data.expires>now+QUOTE_MS)throw fail(409,'El precio venció o cambió el recorrido. Volvé a calcular.');
+ amount(data.estimate.amount);return data.estimate;
+}
 function normalizeDni(v){const s=String(v??'').replace(/[.\s]/g,'');if(!/^\d{7,8}$/.test(s))throw fail(400,'Ingresá un DNI válido.');return s.replace(/^0+/,'');}
 function normalizePlate(v){const s=String(v??'').toUpperCase().replace(/[\s-]/g,'');if(!/^(?:[A-Z]{3}\d{3}|[A-Z]{2}\d{3}[A-Z]{2}|[A-Z]\d{3}[A-Z]{3}|\d{3}[A-Z]{3})$/.test(s))throw fail(400,'Ingresá una patente válida.');return s;}
 function secret(){const s=process.env.COURIER_IDENTITY_SECRET||process.env.LODGING_EVIDENCE_SECRET||process.env.JWT_SECRET;if(!s||s.length<20)throw fail(503,'Verificación temporalmente no disponible.');return Buffer.from(crypto.hkdfSync('sha256',s,'rm-courier','identity-v1',32));}
@@ -60,4 +76,4 @@ const jobOpen=(now=new Date())=>({state:'open',expiresAt:{$gt:now}});
 function canSeeAddress(job,uid){return String(job.requester)===String(uid)||(['assigned','picked_up','delivered'].includes(job.state)&&String(job.courierOwner)===String(uid));}
 function cleanPostal(v){return text(v,5,200);}
 function monthEnd(date,now=new Date()){const d=new Date(Math.max(+new Date(date||0),+now));return new Date(+d+30*DAY);}
-module.exports={paymentStatus,availabilityState,rateUpdate,reputation,LEVELS,seriousPending,FEE,TERMS,DAY,PRESENCE,RADIUS,OFFER_MS,defaults,pricingConfig,validateSize,validateParcel,parcelLimits,priceForRoute,fail,text,point,km,estimate,amount,normalizeDni,normalizePlate,fingerprint,seal,unseal,proofKinds,eligible,jobOpen,canSeeAddress,cleanPostal,monthEnd};
+module.exports={OFFER_WINDOW,MAX_OFFERS,QUOTE_MS,activeOffer,offerDeadline,signQuote,readQuote,paymentStatus,availabilityState,rateUpdate,reputation,LEVELS,seriousPending,FEE,TERMS,DAY,PRESENCE,RADIUS,OFFER_MS,defaults,pricingConfig,validateSize,validateParcel,parcelLimits,priceForRoute,fail,text,point,km,estimate,amount,normalizeDni,normalizePlate,fingerprint,seal,unseal,proofKinds,eligible,jobOpen,canSeeAddress,cleanPostal,monthEnd};

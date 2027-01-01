@@ -1,7 +1,7 @@
 'use strict';
 const router=require('express').Router(),mongoose=require('mongoose'),crypto=require('node:crypto');
 const auth=require('../middleware/authMiddleware'),User=require('../models/userModel'),Business=require('../models/businessModel'),Cart=require('../models/cartModel'),Order=require('../models/orderModel');
-const {Courier,Evidence,Job,Config,PriceState,Payment,Incident}=require('../models/courierModels'),N=require('../models/notificationModel'),R=require('../utils/courierRules'),V=require('../utils/lodgingVerification');
+const {Courier,Evidence,Job,Config,PriceState,Payment,Incident,DeliveryProof}=require('../models/courierModels'),N=require('../models/notificationModel'),R=require('../utils/courierRules'),V=require('../utils/lodgingVerification');
 const lifecycle=require('../utils/courierLifecycle');
 const P=require('../utils/courierPricing'),{roadRoute}=require('../utils/courierRouting');
 const {isAdminCommerceId,accountFilter}=require('../utils/adminCommerce'),{take}=require('../trafficGuard');
@@ -46,10 +46,15 @@ async function safeRegistrationNotice(p){try{return await registrationNotice(p);
 
 const ratingStages=[{$lookup:{from:Job.collection.name,localField:'_id',foreignField:'courier',as:'ratings',pipeline:[{$match:{state:'delivered'}},{$group:{_id:null,completedTrips:{$sum:1},rating:{$avg:{$cond:[{$and:[{$gte:['$review.rating',1]},{$lte:['$review.rating',5]}]},'$review.rating',null]}},reviewCount:{$sum:{$cond:[{$and:[{$gte:['$review.rating',1]},{$lte:['$review.rating',5]}]},1,0]}}}}]}},{$set:{completedTrips:{$ifNull:[{$first:'$ratings.completedTrips'},0]},rating:{$ifNull:[{$first:'$ratings.rating'},0]},reviewCount:{$ifNull:[{$first:'$ratings.reviewCount'},0]}}},{$project:{ratings:0,identity:0,dniHash:0,plateHash:0,phone:0,position:0,paymentReference:0,availabilityToken:0}}];
 async function stats(pid){const [row]=await Courier.aggregate([{$match:{_id:pid}},...ratingStages]).option({maxTimeMS:5000});return {rating:row?.rating||0,reviewCount:row?.reviewCount||0,...R.reputation(row?.completedTrips||0)};}
-async function nearby(coords,uid){
+async function nearby(coords,uid,excludeOwners=[],excludeIds=[],radius=R.RADIUS){
  await Promise.all([Courier.init(),Job.init()]);
- const rows=await Courier.aggregate([{$geoNear:{near:{type:'Point',coordinates:coords},key:'position',distanceField:'meters',maxDistance:R.RADIUS*1000,spherical:true,query:{...R.eligible(),owner:{$ne:uid}}}},{$lookup:{from:User.collection.name,localField:'owner',foreignField:'_id',as:'account',pipeline:[{$match:{verified:true,blocked:{$ne:true},role:{$ne:'admin'}}},{$project:{_id:1}}]}},{$match:{'account.0':{$exists:true}}},{$lookup:{from:Job.collection.name,localField:'_id',foreignField:'activeCourier',as:'busy',pipeline:[{$limit:1},{$project:{_id:1}}]}},{$match:{'busy.0':{$exists:false}}},{$limit:150},{$facet:{count:[{$count:'n'}],items:[{$sample:{size:8}},...ratingStages]}}]).option({maxTimeMS:5000});
+ const rows=await Courier.aggregate([{$geoNear:{near:{type:'Point',coordinates:coords},key:'position',distanceField:'meters',maxDistance:radius*1000,spherical:true,query:{...R.eligible(),owner:{$nin:[uid,...excludeOwners]},...(excludeIds.length?{_id:{$nin:excludeIds}}:{})}}},{$lookup:{from:User.collection.name,localField:'owner',foreignField:'_id',as:'account',pipeline:[{$match:{verified:true,blocked:{$ne:true},role:{$ne:'admin'}}},{$project:{_id:1}}]}},{$match:{'account.0':{$exists:true}}},{$lookup:{from:Job.collection.name,localField:'_id',foreignField:'activeCourier',as:'busy',pipeline:[{$limit:1},{$project:{_id:1}}]}},{$match:{'busy.0':{$exists:false}}},{$limit:150},{$facet:{count:[{$count:'n'}],items:[{$limit:12},{$sample:{size:8}},...ratingStages]}}]).option({maxTimeMS:5000});
  return {count:rows[0]?.count[0]?.n||0,items:rows[0]?.items||[]};
+}
+async function dispatchNearby(coords,uid,excludeOwners=[],excludeIds=[]){
+ const close=await nearby(coords,uid,excludeOwners,excludeIds,2);
+ if(close.items.length)return {...close,radius:2};
+ return {...await nearby(coords,uid,excludeOwners,excludeIds,R.RADIUS),radius:R.RADIUS};
 }
 async function businessFor(req,uid){
  const orderId=req.body?.orderId;let order=null,business;
@@ -149,50 +154,171 @@ async function estimateWithDemand(coords,destination,size,c,supply){
  const estimate=road?{...R.priceForRoute(road.distanceKm,road.durationMinutes,size,rates,supply,demand,market),method:road.method}:R.estimate(coords,destination,size,rates,supply,demand,market);
  return {...estimate,pricingEconomyFactor:c.pricing?.economyFactor||1,pricingMarketFactor:market,quoteVersion:2};
 }
-router.post('/quote',wrap(async(req,res,uid)=>{const c=await enabled(),{business}=await businessFor(req,uid);const destination=R.point(req.body.destination);R.validateSize(req.body.size);const result=await nearby(business.location.coordinates,uid);const estimate=await estimateWithDemand(business.location.coordinates,destination,req.body.size,c,result.count);res.json({...estimate,pickup:business.address,count:result.count,items:result.items.map(publicProfile)});}));
+async function deliveryRoute(req,uid){
+ const d=req.body||{},destination=R.point(d.destination);
+ if(d.orderId||d.businessId){
+  const {business,order}=await businessFor(req,uid);return {business,order,pickup:business.address,coords:R.point(business.location.coordinates),destination,excludeOwners:[order?.user,business.owner].filter(Boolean)};
+ }
+ return {business:null,order:null,pickup:R.cleanPostal(d.pickupAddress),coords:R.point(d.pickup),destination,excludeOwners:[]};
+}
+const routeKey=(route,size)=>JSON.stringify([String(route.order?._id||''),String(route.business?._id||''),route.coords,route.destination,size,route.pickup]);
+router.post('/quote',wrap(async(req,res,uid)=>{
+ const c=await enabled(),route=await deliveryRoute(req,uid),size=req.body.size;R.validateSize(size);
+ const result=await nearby(route.coords,uid,route.excludeOwners),estimate=await estimateWithDemand(route.coords,route.destination,size,c,result.count);
+ res.json({...estimate,quoteToken:R.signQuote(uid,routeKey(route,size),estimate),pickup:route.pickup,count:result.count,items:result.items.map(publicProfile)});
+}));
 router.post('/pickup',wrap(async(req,res,uid)=>{const {business,order}=await businessFor(req,uid);if(!order||!['pending','confirmed'].includes(order.status))throw R.fail(409,'El pedido ya no permite definir el retiro.');await Job.init();const session=await mongoose.startSession();try{await session.withTransaction(async()=>{if(await Job.exists({activeOrder:order._id}).session(session))throw R.fail(409,'Ya existe un viaje para este pedido.');const r=await Order.updateOne({_id:order._id,status:{$in:['pending','confirmed']}},{$set:{deliveryMode:'local_pickup'}},{session});if(!r.matchedCount)throw R.fail(409,'El pedido cambió de estado.');});}finally{await session.endSession();}await notice([order.user,business.owner],'Retiro en local','Se eligió retirar el pedido directamente en el comercio.','pickup-choice-'+order._id,'/cadeteria');res.json({ok:true});}));
+const releaseOpen={activeOrder:1,activeRequester:1,offerUntil:1,pickup:1,destination:1,pickupPoint:1};
+const jobUrl=j=>'/cadeteria?viaje='+j._id+'#mis-viajes';
+function pickupDistance(p,coords){
+ if(Number.isFinite(p?.meters)&&p.meters>=0)return Math.round(p.meters/10)/100;
+ try{return Math.round(R.km(p.position.coordinates,coords)*100)/100;}catch{return null;}
+}
+async function offerNotice(j,candidates){
+ // A lock-screen notification uses a neighborhood/local name; exact pickup is available exclusively to invited eligible accounts in the private offer.
+ const notified=await Promise.all(candidates.map(p=>{
+  const km=pickupDistance(p,j.pickupPoint.coordinates),distance=km===null?'':` · retiro a ${km.toLocaleString('es-AR')} km de vos`;
+  return notice([p.owner],'Solicitud de entrega',`Retiro: ${j.businessName}${distance} · entrega: ${j.destinationArea} · recorrido ${j.distanceKm} km · $ ${j.offeredAmount.toLocaleString('es-AR')}. Abrí para ver la dirección y responder.`,'offer-'+j._id+'-'+(j.offerRound||0),jobUrl(j)).then(()=>true).catch(()=>false);
+ }));
+ return notified.every(Boolean);
+}
 router.post('/jobs',wrap(async(req,res,uid)=>{
- const c=await enabled(),{business,order}=await businessFor(req,uid);if(!order||order.status!=='confirmed')throw R.fail(409,'Confirmá el pedido con el negocio antes de pedir un cadete.');
+ const c=await enabled(),route=await deliveryRoute(req,uid),{business,order}=route;
+ if(business&&(!order||order.status!=='confirmed'))throw R.fail(409,'Confirmá el pedido con el negocio antes de pedir un cadete.');
  const d=req.body;if(d.accepted!==true||d.termsVersion!==R.TERMS)throw R.fail(400,'Aceptá las condiciones de contratación directa.');
- const destination=R.point(d.destination),address=R.cleanPostal(d.address),area=R.text(d.area,2,80),size=d.size,description=R.text(d.packageDescription,3,160),offer=R.amount(d.amount);R.validateParcel(size,d.packageConfirmed);
- if(/\d{3,}/.test(area)||area.includes(address))throw R.fail(400,'Ingresá solo el barrio o localidad, sin dirección exacta.');await Job.init();const now=new Date();await Job.updateMany({activeOrder:order._id,state:'open',expiresAt:{$lte:now}},{$set:{state:'cancelled'},$unset:{activeOrder:1,pickup:1,destination:1,pickupPoint:1}});
- const found=await Job.findOne({activeOrder:order._id}).lean();if(found)return res.status(409).json({message:'Ya existe una solicitud para este pedido.',id:found._id});
- const result=await nearby(business.location.coordinates,uid);const estimate=await estimateWithDemand(business.location.coordinates,destination,size,c,result.count);let candidates=result.items.filter(x=>!same(x.owner,order.user)&&!same(x.owner,business.owner));if(d.target){const target=id(d.target);const targeted=await Courier.findOne({_id:target,...R.eligible(),owner:{$ne:uid},position:{$near:{$geometry:{type:'Point',coordinates:business.location.coordinates},$maxDistance:R.RADIUS*1000}}}).lean();if(!targeted||same(targeted.owner,order.user)||same(targeted.owner,business.owner)||await Job.exists({activeCourier:targeted._id})||!await User.exists({_id:targeted.owner,verified:true,blocked:{$ne:true},role:{$ne:'admin'}}))throw R.fail(409,'El cadete ya no está disponible.');candidates=[targeted];}
+ const address=R.cleanPostal(d.address),area=R.text(d.area,2,80),size=d.size,description=R.text(d.packageDescription,3,160);R.validateParcel(size,d.packageConfirmed);
+ const pickupArea=business?business.name:R.text(d.pickupArea,2,80);
+ if(/\d{3,}/.test(area)||area.includes(address)||(!business&&(/\d{3,}/.test(pickupArea)||pickupArea.includes(route.pickup))))throw R.fail(400,'Ingresá solo el barrio o localidad, sin dirección exacta.');
+ await Job.init();const now=new Date(),lock=order?{activeOrder:order._id}:{activeRequester:uid};
+ await Job.updateMany({...lock,state:'open',expiresAt:{$lte:now}},{$set:{state:'cancelled'},$unset:releaseOpen});
+ const found=await Job.findOne(lock).lean();if(found)return res.status(409).json({message:'Ya tenés una solicitud activa. Revisá Mis solicitudes y viajes.',id:found._id});
+ const result=await nearby(route.coords,uid,route.excludeOwners);
+ const estimate=d.quoteToken?R.readQuote(d.quoteToken,uid,routeKey(route,size)):await estimateWithDemand(route.coords,route.destination,size,c,result.count);
+ // Old clients can continue only if they submit the calculated amount, never an arbitrary one.
+ if(d.amount!==estimate.amount)throw R.fail(409,'El envío debe comenzar con el precio calculado. Volvé a calcular y confirmá.');
+ const offer=estimate.amount,dispatch=await dispatchNearby(route.coords,uid,route.excludeOwners);let candidates=dispatch.items;
+ if(d.target){const target=id(d.target),targeted=await Courier.findOne({_id:target,...R.eligible(),owner:{$nin:[uid,...route.excludeOwners]},position:{$near:{$geometry:{type:'Point',coordinates:route.coords},$maxDistance:R.RADIUS*1000}}}).lean();
+  if(!targeted||await Job.exists({activeCourier:targeted._id})||!await User.exists({_id:targeted.owner,verified:true,blocked:{$ne:true},role:{$ne:'admin'}}))throw R.fail(409,'El cadete elegido no está disponible cerca del retiro. Elegí otro o enviá a varios.');
+  candidates=[targeted,...candidates.filter(x=>!same(x._id,targeted._id))];
+ }
  if(!candidates.length)throw R.fail(409,'No hay cadetes disponibles cerca del retiro.');
- const _id=new mongoose.Types.ObjectId(),scope=String(_id);const data={_id,order:order._id,activeOrder:order._id,requester:uid,buyer:order.user,seller:business.owner,business:business._id,businessName:business.name,pickup:R.seal(Buffer.from(business.address),scope+':pickup'),destination:R.seal(Buffer.from(JSON.stringify({address,coordinates:destination})),scope+':destination'),pickupPoint:business.location,destinationArea:area,size,packageDescription:description,distanceKm:estimate.distanceKm,durationMinutes:estimate.durationMinutes,quoteMethod:estimate.method,quoteVersion:estimate.quoteVersion,marketReference:estimate.marketReference,pricingEconomyFactor:estimate.pricingEconomyFactor,pricingMarketFactor:estimate.pricingMarketFactor,estimate:estimate.amount,offeredAmount:offer,expiresAt:new Date(+now+R.OFFER_MS),candidates:candidates.map(x=>x._id),termsVersion:R.TERMS,acceptedAt:now};let j;const session=await mongoose.startSession();try{await session.withTransaction(async()=>{const r=await Order.updateOne({_id:order._id,status:'confirmed'},{$set:{deliveryMode:'courier'}},{session});if(!r.matchedCount)throw R.fail(409,'El pedido cambió de estado.');[j]=await Job.create([data],{session});});}finally{await session.endSession();}
- await notice(candidates.map(x=>x.owner),'Solicitud de entrega',`Retiro en ${business.name} · destino: ${area} · ${estimate.distanceKm} km aprox. · $ ${offer.toLocaleString('es-AR')}. Abrí para responder.`,'offer-'+j._id,'/cadeteria');res.status(201).json({id:j._id});
+ const initial=d.target?candidates.slice(0,1):candidates,queued=d.target?candidates.slice(1):[],offerStart=new Date();
+ const _id=new mongoose.Types.ObjectId(),scope=String(_id),data={_id,...lock,...(order?{order:order._id,buyer:order.user,seller:business.owner,business:business._id}:{buyer:uid}),requester:uid,businessName:pickupArea,pickup:R.seal(Buffer.from(route.pickup),scope+':pickup'),destination:R.seal(Buffer.from(JSON.stringify({address,coordinates:route.destination})),scope+':destination'),pickupPoint:{type:'Point',coordinates:route.coords},destinationArea:area,size,packageDescription:description,distanceKm:estimate.distanceKm,durationMinutes:estimate.durationMinutes,quoteMethod:estimate.method,quoteVersion:estimate.quoteVersion,marketReference:estimate.marketReference,pricingEconomyFactor:estimate.pricingEconomyFactor,pricingMarketFactor:estimate.pricingMarketFactor,estimate:offer,offeredAmount:offer,expiresAt:new Date(+now+R.OFFER_MS),offerUntil:R.offerDeadline(offerStart,new Date(+now+R.OFFER_MS)),offerRadius:d.target?R.RADIUS:dispatch.radius,candidates:initial.map(x=>x._id),queue:queued.map(x=>x._id),termsVersion:R.TERMS,acceptedAt:now};
+ let j;const session=await mongoose.startSession();try{await session.withTransaction(async()=>{if(order){const r=await Order.updateOne({_id:order._id,status:'confirmed'},{$set:{deliveryMode:'courier'}},{session});if(!r.matchedCount)throw R.fail(409,'El pedido cambió de estado.');}[j]=await Job.create([data],{session});});}finally{await session.endSession();}
+ const notified=await offerNotice(j,initial);scheduleDispatch(j);await notice([uid],'Solicitud enviada','Los cadetes invitados tienen 30 segundos para responder. Solo uno puede tomar el viaje.','request-created-'+j._id,jobUrl(j)).catch(()=>{});res.status(201).json({id:j._id,notified});
 }));
-function jobSummary(j,uid,p){const isRequester=same(j.requester,uid),isCourier=same(j.courierOwner,uid),isParty=isRequester||isCourier;const value={_id:String(j._id),order:String(j.order),state:j.state==='open'&&new Date(j.expiresAt)<=new Date()?'expired':j.state,businessName:j.businessName,area:j.destinationArea,size:j.size,packageDescription:j.packageDescription,distanceKm:j.distanceKm,durationMinutes:j.durationMinutes,quoteMethod:j.quoteMethod,estimate:j.estimate,offeredAmount:j.offeredAmount,agreedAmount:j.agreedAmount,expiresAt:j.expiresAt,isRequester,isCourier,counteroffers:isRequester?j.counteroffers.map(o=>({courier:String(o.courier),amount:o.amount})):p?j.counteroffers.filter(o=>same(o.courier,p._id)).map(o=>({courier:String(o.courier),amount:o.amount})):[],review:j.review,reported:!!j.report?.createdAt};if(isParty&&j.state!=='delivered'&&j.state!=='cancelled'&&R.canSeeAddress(j,uid)&&j.destination&&j.pickup){value.pickup=R.unseal(j.pickup,String(j._id)+':pickup').toString();value.destination=JSON.parse(R.unseal(j.destination,String(j._id)+':destination').toString()).address;}return value;}
+// One exclusive priority period, then a bounded group; MongoDB compare-and-set prevents double assignment.
+async function advanceOffer(j,{force=false}={}){
+ const now=new Date();if(j.state!=='open'||+new Date(j.expiresAt)<=+now)return {count:0};
+ const previous=j.candidates||[],round=j.offerRound||0;
+ if(!force&&j.offerUntil&&+new Date(j.offerUntil)>+now)return {count:0};
+ const excluded=[...(j.declined||[]),...previous];
+ const filter={_id:j._id,...R.jobOpen(now),candidates:previous,...(j.offerUntil?{offerUntil:j.offerUntil}:{offerUntil:{$exists:false}}),...(round?{offerRound:round}:{$or:[{offerRound:0},{offerRound:{$exists:false}}]})};
+ let next=[],radius=R.RADIUS;
+ if(round<R.MAX_OFFERS-1&&await serviceEnabled()){
+  const result=await dispatchNearby(j.pickupPoint.coordinates,j.requester,[j.buyer,j.seller].filter(Boolean),excluded);radius=result.radius;
+  const queued=(j.queue||[]).filter(x=>!excluded.some(e=>same(e,x)));
+  const eligible=queued.length?await Courier.find({_id:{$in:queued},...R.eligible(),owner:{$nin:[j.requester,j.buyer,j.seller].filter(Boolean)},position:{$geoWithin:{$centerSphere:[j.pickupPoint.coordinates,radius/6371]}}}).lean():[];
+  for(const pid of queued){const p=eligible.find(x=>same(x._id,pid));if(p&&!await Job.exists({activeCourier:p._id})&&await User.exists({_id:p.owner,verified:true,blocked:{$ne:true},role:{$ne:'admin'}}))next.push(p);if(next.length>=8)break;}
+  if(next.length<8)next.push(...result.items.filter(x=>!next.some(p=>same(p._id,x._id))).slice(0,8-next.length));
+ }
+ const deadline=next.length?R.offerDeadline(new Date(),j.expiresAt):null;
+ const saved=await Job.findOneAndUpdate(filter,{$set:{candidates:next.map(x=>x._id),queue:[],counteroffers:[],...(deadline?{offerUntil:deadline,offerRadius:radius}:{})},...(!deadline?{$unset:{offerUntil:1}}:{}),$addToSet:{declined:{$each:previous}},$inc:{offerRound:1}},{new:true}).lean();
+ if(!saved)return {count:0,changed:true};
+ if(next.length){
+  await offerNotice(saved,next);await notice([j.requester],'Buscando otro cadete','Ampliamos la solicitud a los cadetes disponibles de la zona.','next-'+saved._id+'-'+saved.offerRound,jobUrl(saved)).catch(()=>{});
+ }else await notice([j.requester],'Sin cadetes disponibles','Por ahora ningún cadete aceptó el viaje. Podés reintentar o cancelar.','no-candidate-'+saved._id+'-'+saved.offerRound,jobUrl(saved)).catch(()=>{});
+ return {count:next.length,job:saved};
+}
+// Timers are best-effort on serverless; deadlines themselves are durable in MongoDB.
+// A request from either participant also advances expired offers if the timer was interrupted.
+function scheduleDispatch(j){
+ if(!j?.offerUntil)return;
+ const task=(async()=>{
+  let current=j;
+  for(let i=0;i<R.MAX_OFFERS&&current?.offerUntil;i++){
+   await new Promise(resolve=>setTimeout(resolve,Math.max(0,+new Date(current.offerUntil)-Date.now()+100)));
+   const latest=await Job.findById(current._id).lean();if(!latest||latest.state!=='open'||!latest.offerUntil)return;
+   const result=await advanceOffer(latest);if(!result.job||!result.count)return;current=result.job;
+  }
+ })().catch(e=>console.warn('[courier dispatch]',e.name));
+ try{require('@vercel/functions').waitUntil(task);}catch{}
+}
+router.post('/jobs/:id/retry',wrap(async(req,res,uid)=>{
+ await requireService();const j=await Job.findOne({_id:id(req.params.id),requester:uid,...R.jobOpen()}).lean();if(!j)throw R.fail(409,'Solicitud no disponible.');
+ if(j.candidates?.length&&j.offerUntil&&+new Date(j.offerUntil)>Date.now())throw R.fail(409,'Esperá los 30 segundos de respuesta del cadete.');
+ if((j.offerRound||0)>=R.MAX_OFFERS-1)throw R.fail(409,'Se agotaron los intentos. Cancelá y creá otra solicitud.');
+ const result=await advanceOffer(j,{force:true});if(result.count)scheduleDispatch(result.job);res.json({count:result.count});
+}));
+function jobSummary(j,uid,p){const isRequester=same(j.requester,uid),isCourier=same(j.courierOwner,uid),isParty=isRequester||isCourier;const value={_id:String(j._id),order:j.order?String(j.order):null,candidateCount:j.candidates?.length||0,queuedCount:j.queue?.length||0,declinedCount:j.declined?.length||0,offerRound:j.offerRound||0,offerUntil:j.offerUntil||null,deliveryReportedAt:j.deliveryReportedAt||null,state:j.state==='open'&&new Date(j.expiresAt)<=new Date()?'expired':j.state,businessName:j.businessName,area:j.destinationArea,size:j.size,packageDescription:j.packageDescription,distanceKm:j.distanceKm,durationMinutes:j.durationMinutes,quoteMethod:j.quoteMethod,estimate:j.estimate,offeredAmount:j.offeredAmount,agreedAmount:j.agreedAmount,expiresAt:j.expiresAt,isRequester,isCourier,counteroffers:[],review:j.review,reported:!!j.report?.createdAt};if(!isParty&&p&&j.state==='open'&&j.offerUntil&&+new Date(j.offerUntil)>Date.now()&&(j.candidates||[]).some(x=>same(x,p._id))&&R.availabilityState(p,true).canActivate&&j.pickup){
+  value.pickup=R.unseal(j.pickup,String(j._id)+':pickup').toString();value.pickupDistanceKm=pickupDistance(p,j.pickupPoint?.coordinates);
+ }if(isParty&&['open','assigned','picked_up'].includes(j.state)&&R.canSeeAddress(j,uid)&&j.destination&&j.pickup){value.pickup=R.unseal(j.pickup,String(j._id)+':pickup').toString();value.destination=JSON.parse(R.unseal(j.destination,String(j._id)+':destination').toString()).address;}return value;}
 router.get('/jobs',wrap(async(req,res,uid)=>{
- await Job.updateMany({requester:uid,state:'open',expiresAt:{$lte:new Date()}},{$set:{state:'cancelled'},$unset:{activeOrder:1,pickup:1,destination:1,pickupPoint:1}});const p=await Courier.findOne({owner:uid}).lean(),active=p&&await Courier.exists({_id:p._id,...R.eligible()})&&!await Job.exists({activeCourier:p._id});const filters=[{requester:uid},{courierOwner:uid},{buyer:uid,state:{$in:['assigned','picked_up','delivered']}},{seller:uid,state:{$in:['assigned','picked_up','delivered']}}];if(active)filters.push({candidates:p._id,...R.jobOpen()});
- const jobs=await Job.find({$or:filters}).select('+pickup +destination').sort({createdAt:-1}).limit(40).lean();const ids=jobs.flatMap(j=>[...(j.courier?[j.courier]:[]),...(same(j.requester,uid)?j.counteroffers.map(o=>o.courier):[])]);const profiles=ids.length?await Courier.find({_id:{$in:ids}}).select('+identity').lean():[];const result=[];
- for(const j of jobs){const value=jobSummary(j,uid,p),cp=profiles.find(x=>same(x._id,j.courier));if(cp&&cp.identity&&[j.requester,j.buyer,j.seller,j.courierOwner].some(x=>same(x,uid))&&cp.shareIdentity&&['assigned','picked_up'].includes(j.state)){const identity=privateIdentity(cp);value.assigned={...publicProfile(cp),plate:identity.plate||null,phone:cp.phone};}if(value.isRequester)value.counteroffers=value.counteroffers.map(o=>({...o,name:profiles.find(x=>same(x._id,o.courier))?.displayName||'Cadete'}));if(value.isCourier)value.requesterId=String(j.requester);result.push(value);}res.json(result);
+ await Job.updateMany({requester:uid,state:'open',expiresAt:{$lte:new Date()}},{$set:{state:'cancelled'},$unset:releaseOpen});const p=await Courier.findOne({owner:uid}).lean();
+ const due=await Job.find({...R.jobOpen(),offerUntil:{$lte:new Date()},...(p?.status==='approved'?{}:{$or:[{requester:uid}]})}).limit(5).lean();
+ for(const j of due){const result=await advanceOffer(j).catch(()=>null);if(result?.count)scheduleDispatch(result.job);}
+ const filters=[{requester:uid},{courierOwner:uid},{buyer:uid,state:{$in:['assigned','picked_up','delivery_reported','delivered']}},{seller:uid,state:{$in:['assigned','picked_up','delivery_reported','delivered']}}];if(p?.status==='approved')filters.push({candidates:p._id,...R.jobOpen()});
+ const jobs=await Job.find({$or:filters}).select('+pickup +destination').sort({createdAt:-1}).limit(40).lean();const ids=jobs.flatMap(j=>j.courier?[j.courier]:[]);const profiles=ids.length?await Courier.find({_id:{$in:ids}}).select('+identity').lean():[];const result=[];
+ for(const j of jobs){const value=jobSummary(j,uid,p),cp=profiles.find(x=>same(x._id,j.courier));if(cp&&cp.identity&&[j.requester,j.buyer,j.seller,j.courierOwner].some(x=>same(x,uid))&&cp.shareIdentity&&['assigned','picked_up'].includes(j.state)){const identity=privateIdentity(cp);value.assigned={...publicProfile(cp),plate:identity.plate||null,phone:cp.phone};}if(value.isCourier)value.requesterId=String(j.requester);result.push(value);}res.json(result);
 }));
-async function assign(jobId,courierId,requester,amount){
+async function assign(jobId,courierId){
  await Job.init();const session=await mongoose.startSession();let assigned;
  try{await session.withTransaction(async()=>{
- const j=await Job.findOne({_id:jobId,...R.jobOpen(),candidates:courierId,...(requester?{requester}:{})}).session(session).lean();if(!j)throw R.fail(409,'El viaje ya no está disponible.');
+ const j=await Job.findOne({_id:jobId,...R.activeOffer(),candidates:courierId}).session(session).lean();if(!j)throw R.fail(409,'El viaje ya no está disponible.');
  const p=await Courier.findOne({_id:courierId,...R.eligible()}).session(session).lean();if(!p||await Job.exists({activeCourier:courierId}).session(session)||!await User.exists({_id:p.owner,verified:true,blocked:{$ne:true},role:{$ne:'admin'}}).session(session))throw R.fail(409,'El cadete ya no está disponible.');
- if(R.km(p.position.coordinates,j.pickupPoint.coordinates)>R.RADIUS)throw R.fail(409,'El cadete ya no está cerca del retiro.');
- if(!await Order.exists({_id:j.order,status:'confirmed'}).session(session))throw R.fail(409,'El pedido cambió de estado.');
- const agreed=requester?j.counteroffers.find(x=>same(x.courier,courierId)&&x.amount===amount)?.amount:j.offeredAmount;if(!agreed)throw R.fail(409,'La propuesta cambió.');
+ if(R.km(p.position.coordinates,j.pickupPoint.coordinates)>(j.offerRadius||R.RADIUS))throw R.fail(409,'El cadete ya no está cerca del retiro.');
+ if(j.order&&!await Order.exists({_id:j.order,status:'confirmed'}).session(session))throw R.fail(409,'El pedido cambió de estado.');
+ const agreed=j.estimate;if(!Number.isSafeInteger(agreed)||agreed!==j.offeredAmount)throw R.fail(409,'El precio no es válido. Solicitá una cotización nueva.');
  await Courier.updateOne({_id:courierId},{$inc:{assignmentVersion:1}},{session});
- assigned=await Job.findOneAndUpdate({_id:j._id,...R.jobOpen()},{$set:{state:'assigned',courier:p._id,courierOwner:p.owner,activeCourier:p._id,agreedAmount:agreed,assignedAt:new Date()}},{new:true,session}).lean();if(!assigned)throw R.fail(409,'Otro cadete aceptó primero.');
+ assigned=await Job.findOneAndUpdate({_id:j._id,...R.activeOffer(),candidates:courierId,offerUntil:{$gt:new Date(),$eq:j.offerUntil}},{$set:{state:'assigned',courier:p._id,courierOwner:p.owner,activeCourier:p._id,agreedAmount:agreed,assignedAt:new Date(),queue:[...new Set([...(j.queue||[]),...(j.candidates||[])].filter(x=>!same(x,p._id)).map(String))].map(x=>new mongoose.Types.ObjectId(x))},$unset:{offerUntil:1}},{new:true,session}).lean();if(!assigned)throw R.fail(409,'Otro cadete aceptó primero.');
  });}finally{await session.endSession();}return assigned;
 }
-router.post('/jobs/:id/respond',wrap(async(req,res,uid)=>{await enabled();const p=await own(uid);const j=await Job.findOne({_id:id(req.params.id),candidates:p._id,...R.jobOpen()}).lean();if(!j||!await Courier.exists({_id:p._id,...R.eligible()})||await Job.exists({activeCourier:p._id}))throw R.fail(409,'Viaje no disponible.');
- if(req.body?.action==='accept'){const a=await assign(j._id,p._id,null,0);await notice([a.requester,a.buyer,a.seller,a.courierOwner],'Cadete asignado','El viaje fue aceptado. Revisá los datos y coordiná directamente.','assigned-'+a._id);return res.json({ok:true});}
- if(req.body?.action!=='counter')throw R.fail(400,'Respuesta inválida.');const amount=R.amount(req.body.amount);
- const updated=await Job.updateOne({_id:j._id,...R.jobOpen(),candidates:p._id},[{$set:{counteroffers:{$concatArrays:[{$filter:{input:'$counteroffers',as:'offer',cond:{$ne:['$$offer.courier',p._id]}}},[{courier:p._id,amount,createdAt:new Date()}]]}}}]);if(!updated.modifiedCount)throw R.fail(409,'El viaje ya no está disponible.');await notice([j.requester],'Nueva propuesta de cadete','Un cadete propuso otro monto para tu envío.','counter-'+j._id+'-'+p._id+'-'+amount);res.json({ok:true});
+router.post('/jobs/:id/respond',wrap(async(req,res,uid)=>{
+ const p=await own(uid),j=await Job.findOne({_id:id(req.params.id),candidates:p._id,...R.activeOffer()}).lean();if(!j)throw R.fail(409,'Tu oferta ya venció o el viaje fue asignado.');
+ if(req.body?.action==='reject'){
+  const remaining=await Job.findOneAndUpdate({_id:j._id,...R.activeOffer(),candidates:p._id,offerUntil:{$gt:new Date(),$eq:j.offerUntil}},{$pull:{candidates:p._id},$addToSet:{declined:p._id}},{new:true}).lean();
+  if(!remaining)throw R.fail(409,'Tu oferta ya venció o el viaje fue asignado.');
+  if(!remaining.candidates.length){const result=await advanceOffer(remaining,{force:true});if(result.count)scheduleDispatch(result.job);}
+  else await notice([j.requester],'Un cadete no aceptó','La solicitud continúa abierta para los demás cadetes de la zona.','reject-'+j._id+'-'+p._id,jobUrl(j)).catch(()=>{});
+  return res.json({ok:true});
+ }
+ if(req.body?.action!=='accept')throw R.fail(400,'Solo se puede aceptar o rechazar el importe calculado.');
+ await requireService();if(!await Courier.exists({_id:p._id,...R.eligible()})||await Job.exists({activeCourier:p._id}))throw R.fail(409,'Activá tu disponibilidad y finalizá cualquier viaje activo antes de aceptar.');
+ const a=await assign(j._id,p._id);const others=await Courier.find({_id:{$in:(a.candidates||[]).filter(x=>!same(x,p._id))}}).select('owner').lean();await notice(others.map(x=>x.owner),'Viaje ya asignado','Otro cadete aceptó primero. La solicitud se cerró para los demás.','taken-'+a._id+'-'+a.offerRound,jobUrl(a)).catch(()=>{});await notice([a.requester,a.buyer,a.seller,a.courierOwner],'Cadete asignado','El viaje fue aceptado al precio calculado. Revisá los datos del retiro.','assigned-'+a._id,jobUrl(a)).catch(()=>{});res.json({ok:true});
 }));
-router.post('/jobs/:id/choose',wrap(async(req,res,uid)=>{await enabled();const a=await assign(id(req.params.id),id(req.body.courier),uid,R.amount(req.body.amount));await notice([a.requester,a.buyer,a.seller,a.courierOwner],'Cadete asignado','La propuesta fue aceptada. Coordiná directamente.','assigned-'+a._id);res.json({ok:true});}));
+router.post('/jobs/:id/choose',wrap(async()=>{throw R.fail(409,'Ya no se admiten contrapropuestas. Solicitá un envío al precio calculado.');}));
 router.post('/jobs/:id/status',wrap(async(req,res,uid)=>{
  const jid=id(req.params.id),action=req.body?.action;let filter,update,title;
- if(action==='cancel'){filter={_id:jid,requester:uid,state:'open'};update={$set:{state:'cancelled'},$unset:{activeOrder:1,pickup:1,destination:1,pickupPoint:1}};title='Solicitud cancelada';}
- else if(action==='pickup'){if(!await Courier.exists({owner:uid,status:'approved'}))throw R.fail(403,'Identidad suspendida. Contactá administración.');filter={_id:jid,courierOwner:uid,state:'assigned'};update={$set:{state:'picked_up',pickedUpAt:new Date()}};title='Paquete retirado';}
- else if(action==='delivered'){filter={_id:jid,requester:uid,state:'picked_up'};update={$set:{state:'delivered',deliveredAt:new Date()},$unset:{activeCourier:1,destination:1,pickup:1,pickupPoint:1}};title='Entrega confirmada';}
+ if(action==='courier-cancel'){
+  const now=new Date(),j=await Job.findOne({_id:jid,courierOwner:uid,state:'assigned'}).lean();
+  if(!j)throw R.fail(409,'No se puede cancelar después de retirar el paquete.');
+  const reopened=await Job.findOneAndUpdate({_id:jid,courierOwner:uid,state:'assigned',courier:j.courier},{$set:{state:'open',offerUntil:now,expiresAt:new Date(+now+R.OFFER_MS),candidates:[]},$addToSet:{declined:j.courier},$unset:{activeCourier:1,courier:1,courierOwner:1,agreedAmount:1,assignedAt:1}},{new:true}).lean();
+  if(!reopened)throw R.fail(409,'No se puede cancelar después de retirar el paquete.');
+  const result=await advanceOffer(reopened,{force:true});if(result.count)scheduleDispatch(result.job);
+  await notice([j.requester,j.buyer,j.seller],'Cadete canceló antes del retiro','Buscamos otro cadete para tu envío.','courier-cancel-'+jid+'-'+j.courier,jobUrl(j)).catch(()=>{});return res.json({ok:true});
+ }
+ if(action==='cancel'){filter={_id:jid,requester:uid,state:{$in:['open','assigned']}};update={$set:{state:'cancelled'},$unset:{...releaseOpen,activeCourier:1}};title='Solicitud cancelada';}
+ else if(action==='pickup'){if(!await Courier.exists({owner:uid,status:'approved'}))throw R.fail(403,'Identidad suspendida. Contactá administración.');filter={_id:jid,courierOwner:uid,state:'assigned'};update={$set:{state:'picked_up',pickedUpAt:new Date()}};title='¡El paquete salió!';}
+ else if(action==='delivered'){filter={_id:jid,requester:uid,state:'delivery_reported'};update={$set:{state:'delivered',deliveredAt:new Date()},$unset:{activeRequester:1,activeCourier:1,destination:1,pickup:1,pickupPoint:1}};title='Entrega confirmada por el solicitante';}
  else throw R.fail(400,'Estado inválido.');
- const j=await Job.findOneAndUpdate(filter,update,{new:true}).lean();if(!j)throw R.fail(409,'No podés hacer ese cambio.');await notice([j.requester,j.courierOwner,j.buyer,j.seller],title,'Revisá el estado en Cadetería.','state-'+j._id+'-'+action);res.json({ok:true});
+ const j=await Job.findOneAndUpdate(filter,update,{new:true}).lean();if(!j)throw R.fail(409,'No podés hacer ese cambio. Después del retiro no se permite cancelar.');
+ await notice([j.requester,j.courierOwner,j.buyer,j.seller],title,'Revisá el estado en Mis solicitudes y viajes.','state-'+j._id+'-'+action,jobUrl(j)).catch(()=>{});res.json({ok:true});
+}));
+router.post('/jobs/:id/proof',wrap(async(req,res,uid)=>{
+ const jid=id(req.params.id),job=await Job.findOne({_id:jid,courierOwner:uid,state:'picked_up'}).lean();if(!job)throw R.fail(409,'Solo el cadete asignado puede acreditar la entrega después del retiro.');
+ await new Promise((resolve,reject)=>upload(req,res,e=>e?reject(R.fail(400,'Adjuntá una foto JPG de hasta 750 KB.')):resolve()));
+ const f=req.file,photo=f&&V.normalizePhoto(f.buffer,f.mimetype);if(!photo)throw R.fail(400,'Adjuntá una foto JPG válida del paquete entregado.');
+ await DeliveryProof.init();const session=await mongoose.startSession();let saved;
+ try{await session.withTransaction(async()=>{
+  saved=await Job.findOneAndUpdate({_id:jid,courierOwner:uid,state:'picked_up'},{$set:{state:'delivery_reported',deliveryReportedAt:new Date()},$unset:{activeCourier:1,activeRequester:1,pickup:1,destination:1,pickupPoint:1}},{new:true,session}).lean();if(!saved)throw R.fail(409,'La entrega ya cambió de estado.');
+  await DeliveryProof.create([{job:jid,...R.seal(photo,String(jid)+':delivery'),expiresAt:new Date(Date.now()+30*R.DAY)}],{session});
+ });}finally{await session.endSession();}
+ await notice([saved.requester,saved.buyer,saved.seller],'Entrega realizada · comprobante disponible','El cadete registró la entrega con una foto. Revisá la constancia y confirmá la recepción.','proof-'+jid,jobUrl(saved)).catch(()=>{});res.json({ok:true});
+}));
+router.get('/jobs/:id/proof',wrap(async(req,res,uid)=>{
+ const jid=id(req.params.id);if(!await Job.exists({_id:jid,state:{$in:['delivery_reported','delivered']},$or:[{requester:uid},{courierOwner:uid},{buyer:uid},{seller:uid}]}))throw R.fail(404,'Constancia no disponible.');
+ const proof=await DeliveryProof.findOne({job:jid,expiresAt:{$gt:new Date()}}).lean();if(!proof)throw R.fail(404,'Constancia no disponible o vencida.');
+ res.set('Content-Type','image/jpeg').set('X-Content-Type-Options','nosniff').send(R.unseal(proof,String(jid)+':delivery'));
 }));
 router.post('/jobs/:id/review',wrap(async(req,res,uid)=>{const rating=req.body.rating;if(!Number.isInteger(rating)||rating<1||rating>5)throw R.fail(400,'Elegí de 1 a 5 estrellas.');const comment=typeof req.body.comment==='string'?req.body.comment.trim().slice(0,300):'';const j=await Job.findOneAndUpdate({_id:id(req.params.id),requester:uid,state:'delivered',courierOwner:{$ne:uid},'review.createdAt':{$exists:false}},{$set:{review:{rating,comment,createdAt:new Date()}}},{new:true}).lean();if(!j)throw R.fail(409,'Solo una reseña por entrega confirmada.');await notice([j.courierOwner],'Nueva valoración de cadetería','Recibiste una calificación por una entrega confirmada.','rating-'+j._id,'/cadeteria').catch(()=>{});res.json({ok:true});}));
 router.post('/jobs/:id/report',wrap(async(req,res,uid)=>{
@@ -263,5 +389,5 @@ router.patch('/admin/:courier/review',wrap(async(req,res,uid)=>{await admin(uid)
  const r=await Courier.updateOne({_id:p._id,status:p.status,assignmentVersion:p.assignmentVersion},{$inc:{assignmentVersion:1},$set:{status,reviewNote:note,reviewedAt:new Date(),reviewer:uid,approvedUntil:until||null,available:false},$unset:{position:1,lastSeen:1}});if(!r.modifiedCount)throw R.fail(409,'El perfil cambió.');await notice([p.owner],status==='approved'?'Identidad de cadete aprobada':'Estado de inscripción actualizado',status==='approved'?'Activá tu cuenta con la cuota mensual confirmada.':'Ingresá para revisar el estado.','review-'+p._id+'-'+(+new Date(p.updatedAt)));res.json({ok:true});
 }));
 router.post('/admin/:courier/payment',wrap(async(req,res,uid)=>{await admin(uid);const pid=id(req.params.courier),ref=R.text(req.body.reference,5,100);if(req.body.amount!==R.FEE)throw R.fail(400,'La cuota mensual es $10.000.');await Payment.init();const session=await mongoose.startSession();let until;try{await session.withTransaction(async()=>{const p=await Courier.findOne({_id:pid,status:'approved'}).session(session).lean();if(!p)throw R.fail(409,'La identidad debe estar aprobada.');until=R.monthEnd(p.paidUntil);await Payment.create([{courier:pid,reference:ref,amount:R.FEE,paidUntil:until,admin:uid}],{session});await Courier.updateOne({_id:pid},{$set:{paidUntil:until,paymentReference:ref}},{session});});}finally{await session.endSession();}const p=await Courier.findById(pid).lean();const notified=await notice([p.owner],'Cuota de cadetería confirmada','Ya podés activar tu disponibilidad si tu documentación está vigente.','payment-'+pid+'-'+until.getTime()).then(()=>true).catch(()=>false);res.json({ok:true,paidUntil:until,notified});}));
-router.patch('/admin/reports/:id',wrap(async(req,res,uid)=>{await admin(uid);const jid=id(req.params.id);if(req.body?.cancel===true){const j=await Job.findOneAndUpdate({_id:jid,'report.status':'pending',state:{$in:['open','assigned','picked_up']}},{$set:{state:'cancelled','report.status':'reviewed'},$unset:{activeOrder:1,activeCourier:1,pickup:1,destination:1,pickupPoint:1}},{new:true}).lean();if(!j)throw R.fail(409,'El viaje ya está cerrado.');await notice([j.requester,j.courierOwner],'Solicitud revisada','Administración cerró el viaje reportado. Coordiná cualquier devolución directamente.','admin-closed-'+jid);}else await Job.updateOne({_id:jid,'report.status':'pending'},{$set:{'report.status':'reviewed'}});res.json({ok:true});}));
+router.patch('/admin/reports/:id',wrap(async(req,res,uid)=>{await admin(uid);const jid=id(req.params.id);if(req.body?.cancel===true){const j=await Job.findOneAndUpdate({_id:jid,'report.status':'pending',state:{$in:['open','assigned','picked_up']}},{$set:{state:'cancelled','report.status':'reviewed'},$unset:{...releaseOpen,activeCourier:1}},{new:true}).lean();if(!j)throw R.fail(409,'El viaje ya está cerrado.');await notice([j.requester,j.courierOwner],'Solicitud revisada','Administración cerró el viaje reportado. Coordiná cualquier devolución directamente.','admin-closed-'+jid);}else await Job.updateOne({_id:jid,'report.status':'pending'},{$set:{'report.status':'reviewed'}});res.json({ok:true});}));
 module.exports=router;
