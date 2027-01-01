@@ -1,5 +1,5 @@
 'use strict';
-const {error,validateStart}=require('./promoRules');
+const {error,validateStart,hasExpired}=require('./promoRules');
 const images=['capi-celebra','capi-black','capi-cyber','capi-reloj'];
 const windows=['start','end','both'];
 function validateVisuals(input,type){
@@ -8,7 +8,7 @@ function validateVisuals(input,type){
   return {normal:input.normal,urgent:input.urgent,window:input.window};
 }
 function editCampaignFields(c,body,now=Date.now()){
-  if(c.status==='ENDED'||c.archivedAt)throw error(409,'La campaña finalizada es parte del historial.');
+  if(c.status==='ENDED'||c.archivedAt||hasExpired(c,now))throw error(409,'La campaña finalizada es parte del historial.');
   if(body.type!==undefined&&body.type!==c.type)throw error(400,'El tipo no puede cambiar después de convocar comercios.');
   const patch={};
   if(body.visuals!==undefined)patch.visuals=validateVisuals(body.visuals,c.type);
