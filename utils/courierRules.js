@@ -34,11 +34,22 @@ function normalizePlate(v){const s=String(v??'').toUpperCase().replace(/[\s-]/g,
 function secret(){const s=process.env.COURIER_IDENTITY_SECRET||process.env.LODGING_EVIDENCE_SECRET||process.env.JWT_SECRET;if(!s||s.length<20)throw fail(503,'Verificación temporalmente no disponible.');return Buffer.from(crypto.hkdfSync('sha256',s,'rm-courier','identity-v1',32));}
 function fingerprint(kind,v){return crypto.createHmac('sha256',secret()).update(kind+':'+v).digest('hex');}
 function seal(value,scope){const iv=crypto.randomBytes(12),c=crypto.createCipheriv('aes-256-gcm',secret(),iv);c.setAAD(Buffer.from(scope));return {data:Buffer.concat([c.update(value),c.final()]),iv,tag:c.getAuthTag()};}
-function unseal(value,scope){const c=crypto.createDecipheriv('aes-256-gcm',secret(),value.iv);c.setAAD(Buffer.from(scope));c.setAuthTag(value.tag);return Buffer.concat([c.update(value.data),c.final()]);}
+// Lean Mongoose documents can contain BSON Binary rather than Node Buffers.
+function binary(value){
+ if(Buffer.isBuffer(value))return value;
+ if(value instanceof Uint8Array)return Buffer.from(value);
+ if(value?._bsontype==='Binary'&&typeof value.value==='function'){const bytes=value.value(true);if(Buffer.isBuffer(bytes)||bytes instanceof Uint8Array)return Buffer.from(bytes);}
+ throw Error('Formato de evidencia inválido.');
+}
+function unseal(value,scope){const c=crypto.createDecipheriv('aes-256-gcm',secret(),binary(value.iv));c.setAAD(Buffer.from(scope));c.setAuthTag(binary(value.tag));return Buffer.concat([c.update(binary(value.data)),c.final()]);}
+const LEVELS=[{name:'Inicial',min:0},{name:'Plata',min:100},{name:'Oro',min:300},{name:'Rubí',min:500},{name:'Zafiro',min:800},{name:'Diamante',min:1000}];
+function reputation(trips=0){const completed=Math.max(0,Number.isSafeInteger(trips)?trips:0),index=LEVELS.findLastIndex(l=>l.min<=completed),level=LEVELS[index],next=LEVELS[index+1];return {completedTrips:completed,level:level.name,nextLevel:next?.name||null,nextAt:next?.min||null,progress:next?Math.floor(100*(completed-level.min)/(next.min-level.min)):100};}
+const seriousPending={'report.status':'pending','report.severity':{$ne:'standard'}};
+
 const proofKinds=vehicle=>['portrait','identity-front','identity-back','vehicle',...(vehicle==='motorcycle'?['license','registration','insurance']:[])];
 function eligible(now=new Date()){return {status:'approved',approvedUntil:{$gt:now},paidUntil:{$gt:now},available:true,lastSeen:{$gt:new Date(+now-PRESENCE)},termsVersion:TERMS,shareIdentity:true};}
 const jobOpen=(now=new Date())=>({state:'open',expiresAt:{$gt:now}});
 function canSeeAddress(job,uid){return String(job.requester)===String(uid)||(['assigned','picked_up','delivered'].includes(job.state)&&String(job.courierOwner)===String(uid));}
 function cleanPostal(v){return text(v,5,200);}
 function monthEnd(date,now=new Date()){const d=new Date(Math.max(+new Date(date||0),+now));return new Date(+d+30*DAY);}
-module.exports={FEE,TERMS,DAY,PRESENCE,RADIUS,OFFER_MS,defaults,pricingConfig,validateSize,validateParcel,parcelLimits,priceForRoute,fail,text,point,km,estimate,amount,normalizeDni,normalizePlate,fingerprint,seal,unseal,proofKinds,eligible,jobOpen,canSeeAddress,cleanPostal,monthEnd};
+module.exports={reputation,LEVELS,seriousPending,FEE,TERMS,DAY,PRESENCE,RADIUS,OFFER_MS,defaults,pricingConfig,validateSize,validateParcel,parcelLimits,priceForRoute,fail,text,point,km,estimate,amount,normalizeDni,normalizePlate,fingerprint,seal,unseal,proofKinds,eligible,jobOpen,canSeeAddress,cleanPostal,monthEnd};

@@ -159,6 +159,14 @@ exports.confirmDeletion = async (req, res) => {
     const user = await User.findById(userId);
     if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
 
+    // Do not erase the evidence or identity lock of a courier with an unresolved serious case.
+    const {Courier:CourierProfile}=require('../models/courierModels');
+    const courierProfile=await CourierProfile.findOne({owner:userId}).select('_id status').lean();
+    if(courierProfile){
+      try{await require('../utils/courierLifecycle').retire(courierProfile._id);}
+      catch(e){if(e.status)return res.status(e.status).json({message:e.message});throw e;}
+    }
+
     // Crear/actualizar registro de eliminación
     deletion = await EliminaUsuario.findOneAndUpdate(
       { userId, status: { $in: ["pending", "processing"] } },
@@ -204,7 +212,7 @@ exports.confirmDeletion = async (req, res) => {
     const deliveryParties=[{requester:userId},{buyer:userId},{seller:userId},{courierOwner:userId}];
     await Job.updateMany({$or:deliveryParties,state:{$in:['open','assigned','picked_up']}},{$set:{state:'cancelled'},$unset:{activeOrder:1,activeCourier:1,pickup:1,destination:1,pickupPoint:1}});
     await Job.updateMany({$or:deliveryParties},{$unset:{pickup:1,destination:1,pickupPoint:1}});
-    await Job.updateMany({requester:userId},{$unset:{requester:1,'review.comment':1,report:1,packageDescription:1}});
+    await Job.updateMany({requester:userId},{$unset:{requester:1,'review.comment':1,packageDescription:1}});
     await Job.updateMany({buyer:userId},{$unset:{buyer:1}});
     await Job.updateMany({seller:userId},{$unset:{seller:1}});
     await Job.updateMany({courierOwner:userId},{$unset:{courierOwner:1}});
@@ -212,7 +220,7 @@ exports.confirmDeletion = async (req, res) => {
       await Evidence.deleteMany({courier:courier._id});
       await Payment.deleteMany({courier:courier._id});
       await Job.updateMany({candidates:courier._id},{$pull:{candidates:courier._id,counteroffers:{courier:courier._id}}});
-      if(courier.status==='banned')await Courier.updateOne({_id:courier._id},{$set:{displayName:'Identidad bloqueada',available:false,shareIdentity:false},$unset:{identity:1,phone:1,vehicleDescription:1,position:1,lastSeen:1,paymentReference:1,paidUntil:1,approvedUntil:1}});
+      if(['banned','removed'].includes(courier.status))await Courier.updateOne({_id:courier._id},{$set:{displayName:'Identidad bloqueada',available:false,shareIdentity:false},$unset:{identity:1,phone:1,vehicleDescription:1,position:1,lastSeen:1,paymentReference:1,paidUntil:1,approvedUntil:1}});
       else await Courier.deleteOne({_id:courier._id});
     }
     const business = await Business.findOne({ owner: userId });

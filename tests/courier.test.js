@@ -13,3 +13,19 @@ test('Monthly fee and renewal preserve paid time',()=>{const now=new Date('2026-
 test('Precise address not disclosed to unassigned couriers',()=>{const j={requester:'customer',courierOwner:'driver',state:'open'};assert.ok(r.canSeeAddress(j,'customer'));assert.equal(r.canSeeAddress(j,'driver'),false);assert.equal(r.canSeeAddress({...j,state:'assigned'},'other'),false);assert.equal(r.canSeeAddress({...j,state:'assigned'},'driver'),true)});
 test('Required evidence by transport',()=>{assert.equal(r.proofKinds('bicycle').length,4);assert.equal(r.proofKinds('motorcycle').length,7);assert.ok(r.proofKinds('motorcycle').includes('insurance'));assert.ok(!r.proofKinds('bicycle').includes('license'))});
 test('Assignment contract uses database transactions and unique active locks',()=>{const routes=fs.readFileSync(path.join(__dirname,'../routes/courierRoute.js'),'utf8'),models=fs.readFileSync(path.join(__dirname,'../models/courierModels.js'),'utf8');assert.match(routes,/session\.withTransaction/);assert.match(routes,/\$set:\{state:'assigned',courier:p\._id,courierOwner:p\.owner,activeCourier:p\._id/);assert.match(routes,/Job\.findOneAndUpdate\(\{_id:j\._id,\.\.\.R\.jobOpen\(\)\}/);assert.match(models,/job\.index\(\{activeOrder:1\},\{unique:true,sparse:true\}\)/);assert.match(models,/job\.index\(\{activeCourier:1\},\{unique:true,sparse:true\}\)/);assert.match(models,/dniHash:\{type:String,required:true,unique:true,select:false\}/);});
+test('Reputation levels use exact confirmed trip thresholds',()=>{
+ for(const [n,level] of [[0,'Inicial'],[99,'Inicial'],[100,'Plata'],[299,'Plata'],[300,'Oro'],[499,'Oro'],[500,'Rubí'],[799,'Rubí'],[800,'Zafiro'],[999,'Zafiro'],[1000,'Diamante'],[10000,'Diamante']])assert.equal(r.reputation(n).level,level);
+ assert.equal(r.reputation(100).nextAt,300);assert.equal(r.reputation(1000).nextAt,null);assert.equal(r.reputation(1000).progress,100);
+});
+test('Identity stored as BSON Binary decrypts without failing entire admin panel',()=>{
+ const data=r.seal(Buffer.from('privado'),'unique');
+ const bson=Object.fromEntries(Object.entries(data).map(([key,value])=>[key,{_bsontype:'Binary',value:()=>new Uint8Array(value)}]));
+ assert.equal(r.unseal(bson,'unique').toString(),'privado');
+ assert.throws(()=>r.unseal(bson,'other'));
+});
+test('Serious pending reports include legacy reports without explicit severity',()=>assert.deepEqual(r.seriousPending,{'report.status':'pending','report.severity':{$ne:'standard'}}));
+test('Lifecycle guards the persistent fingerprint and admin list does not decrypt private documents',()=>{
+ const routes=fs.readFileSync(path.join(__dirname,'../routes/courierRoute.js'),'utf8'),lifecycle=fs.readFileSync(path.join(__dirname,'../utils/courierLifecycle.js'),'utf8');
+ assert.match(routes,/account\.role==='admin'/);assert.match(routes,/router\.get\('\/admin\/pricing'/);assert.match(routes,/registrationNotice\(p\)/);assert.match(routes,/available:true,availabilityToken:d\.token/);
+ assert.match(lifecycle,/reasons\.activeTrip/);assert.match(lifecycle,/!adminId&&reasons\.seriousReport/);assert.match(lifecycle,/status:'removed'/);assert.match(lifecycle,/identity:1,phone:1/);assert.doesNotMatch(lifecycle,/dniHash:1|plateHash:1/);
+});

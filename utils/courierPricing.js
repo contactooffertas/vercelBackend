@@ -92,7 +92,7 @@ async function refreshPricing({now=new Date(),fetcher=fetch}={}){
  if(existing&&(dateNumber(existing.nextCheckAt)>+now||dateNumber(existing.leaseUntil)>+now))return {status:'not-due'};
  if(!existing)await PriceState.updateOne({_id:'main'},{$setOnInsert:{economyFactor:1,marketFactor:1}},{upsert:true}).catch(e=>{if(e.code!==11000)throw e;});
  const lease=crypto.randomUUID();
- const s=await PriceState.findOneAndUpdate({_id:'main',$and:[{$or:[{nextCheckAt:{$exists:false}},{nextCheckAt:{$lte:now}}]},{$or:[{leaseUntil:{$exists:false}},{leaseUntil:{$lte:now}}]}]},{$set:{lease,leaseUntil:new Date(+now+120000)}},{new:true}).lean();
+ const s=await PriceState.findOneAndUpdate({_id:'main',$and:[{$or:[{nextCheckAt:null},{nextCheckAt:{$lte:now}}]},{$or:[{leaseUntil:null},{leaseUntil:{$lte:now}}]}]},{$set:{lease,leaseUntil:new Date(+now+120000)}},{new:true}).lean();
  if(!s)return {status:'not-due'};
  const update={lastCheckedAt:now,nextCheckAt:new Date(+now+DAY)},events=[];
  try{mergeStep(update,events,nextEconomy(s,await fetchIndexes(now,fetcher),now));}
