@@ -31,7 +31,26 @@ function estimate(a,b,size,rates=defaults,supply=0,demand=0,marketFactor=1){
 function amount(v){if(typeof v!=='number'||!Number.isSafeInteger(v)||v<100||v>500000)throw fail(400,'Ingresá un monto válido en pesos.');return v;}
 // The initial offer is the server quote, fixed for the entire dispatch.
 const OFFER_WINDOW=30000,MAX_OFFERS=8,QUOTE_MS=5*60000;
-function activeOffer(now=new Date()){return {...jobOpen(now),offerUntil:{$gt:now}};}
+// The 30-second clock only controls expansion; candidates may accept until the job closes.
+function activeOffer(now=new Date()){return jobOpen(now);}
+const SAME_ZONE_METERS=50;
+function rankCandidates(rows){
+ const sorted=[...rows].sort((a,b)=>a.meters-b.meters||String(a._id).localeCompare(String(b._id))),out=[];
+ // GPS imprecision: within 50 m of the nearest pickup-distance, prefer reputation.
+ for(let i=0;i<sorted.length;){
+  let end=i+1;while(end<sorted.length&&sorted[end].meters-sorted[i].meters<=SAME_ZONE_METERS)end++;
+  out.push(...sorted.slice(i,end).sort((a,b)=>(b.rating||0)-(a.rating||0)||(b.reviewCount||0)-(a.reviewCount||0)||(b.completedTrips||0)-(a.completedTrips||0)||a.meters-b.meters||(+new Date(a.lastPreferredAt||0))-(+new Date(b.lastPreferredAt||0))||String(a._id).localeCompare(String(b._id))));
+  i=end;
+ }
+ return out;
+}
+// Coarse localities only: never send a raw street or house number to a lock screen.
+const LOCALITIES=['Rosario','Funes','Roldán','Pérez','Soldini','Villa Gobernador Gálvez','Granadero Baigorria','Capitán Bermúdez','Fray Luis Beltrán','San Lorenzo','Ricardone','Ibarlucea','Alvear','General Lagos','Arroyo Seco','Pueblo Esther','Piñero','Zavalla'];
+function areaFromAddress(address){
+ const normalize=s=>s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().trim();
+ const parts=String(address||'').split(',').slice(1).map(part=>normalize(part).replace(/^s?\d{4}[a-z]{0,3}\s+/,''));
+ return LOCALITIES.find(name=>parts.includes(normalize(name)))||'Zona de Rosario';
+}
 function offerDeadline(now=new Date(),expiresAt){return new Date(Math.min(+now+OFFER_WINDOW,+new Date(expiresAt)));}
 function signQuote(uid,route,estimate,now=Date.now()){
  const payload=Buffer.from(JSON.stringify({uid:String(uid),route:fingerprint("quote-route-v1",route),estimate,expires:now+QUOTE_MS})).toString('base64url');
@@ -76,4 +95,4 @@ const jobOpen=(now=new Date())=>({state:'open',expiresAt:{$gt:now}});
 function canSeeAddress(job,uid){return String(job.requester)===String(uid)||(['assigned','picked_up','delivered'].includes(job.state)&&String(job.courierOwner)===String(uid));}
 function cleanPostal(v){return text(v,5,200);}
 function monthEnd(date,now=new Date()){const d=new Date(Math.max(+new Date(date||0),+now));return new Date(+d+30*DAY);}
-module.exports={OFFER_WINDOW,MAX_OFFERS,QUOTE_MS,activeOffer,offerDeadline,signQuote,readQuote,paymentStatus,availabilityState,rateUpdate,reputation,LEVELS,seriousPending,FEE,TERMS,DAY,PRESENCE,RADIUS,OFFER_MS,defaults,pricingConfig,validateSize,validateParcel,parcelLimits,priceForRoute,fail,text,point,km,estimate,amount,normalizeDni,normalizePlate,fingerprint,seal,unseal,proofKinds,eligible,jobOpen,canSeeAddress,cleanPostal,monthEnd};
+module.exports={rankCandidates,areaFromAddress,SAME_ZONE_METERS,OFFER_WINDOW,MAX_OFFERS,QUOTE_MS,activeOffer,offerDeadline,signQuote,readQuote,paymentStatus,availabilityState,rateUpdate,reputation,LEVELS,seriousPending,FEE,TERMS,DAY,PRESENCE,RADIUS,OFFER_MS,defaults,pricingConfig,validateSize,validateParcel,parcelLimits,priceForRoute,fail,text,point,km,estimate,amount,normalizeDni,normalizePlate,fingerprint,seal,unseal,proofKinds,eligible,jobOpen,canSeeAddress,cleanPostal,monthEnd};

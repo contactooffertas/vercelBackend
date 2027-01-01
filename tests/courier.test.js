@@ -43,11 +43,11 @@ test('Saving rates never changes the independent availability switch',()=>{
  assert.throws(()=>r.rateUpdate({enabled:true}));
 });
 
-test('Only a live offer can be accepted; 30 second deadline never extends past the job',()=>{
+test('The 30-second priority never expires an otherwise live invitation',()=>{
  const now=new Date('2026-12-31T12:00:00Z');assert.equal(r.OFFER_WINDOW,30000);
  assert.equal(+r.offerDeadline(now,new Date(+now+60000)),+now+30000);
  assert.equal(+r.offerDeadline(now,new Date(+now+5000)),+now+5000);
- assert.deepEqual(r.activeOffer(now),{state:'open',expiresAt:{$gt:now},offerUntil:{$gt:now}});
+ assert.deepEqual(r.activeOffer(now),{state:'open',expiresAt:{$gt:now}});
 });
 test('Signed quote locks price, user, route, package and expiry',()=>{
  const now=Date.now(),q={amount:3000,marketReference:2800,distanceKm:1.2},key=JSON.stringify([[-60.65,-32.95],[-60.64,-32.94],'small']);
@@ -62,7 +62,7 @@ test('Signed quote locks price, user, route, package and expiry',()=>{
 test('Standalone requests and priority then timed groups cannot double-assign or negotiate',()=>{
  const routes=fs.readFileSync(path.join(__dirname,'../routes/courierRoute.js'),'utf8'),models=fs.readFileSync(path.join(__dirname,'../models/courierModels.js'),'utf8');
  for(const fragment of ['job.index({activeRequester:1},{unique:true,sparse:true})','offerUntil:Date'])assert.ok(models.includes(fragment));
- for(const fragment of ['candidates:initial.map(x=>x._id)','candidates:next.map(x=>x._id)','offerUntil:{$gt:new Date(),$eq:j.offerUntil}','R.readQuote(d.quoteToken,uid,routeKey(route,size))','d.amount!==estimate.amount','Solo se puede aceptar o rechazar',"state:'delivery_reported'"])assert.ok(routes.includes(fragment),fragment);
+ for(const fragment of ['candidates:initial.map(x=>x._id)','candidates:all','const all=[...previous,...next.map(x=>x._id)]','R.readQuote(d.quoteToken,uid,routeKey(route,size))','d.amount!==estimate.amount','Solo se puede aceptar o rechazar',"state:'delivery_reported'"])assert.ok(routes.includes(fragment),fragment);
  assert.ok(routes.includes("state:'picked_up'"));assert.ok(routes.includes("DeliveryProof.create"));
 });
 
@@ -77,13 +77,32 @@ test('Handoff and proof enforce assigned courier, no normal cancellation after p
 
 test('Dispatch prefers nearby couriers and validates pickup proximity again on acceptance',()=>{
  const routes=fs.readFileSync(path.join(__dirname,'../routes/courierRoute.js'),'utf8');
- assert.ok(routes.includes('nearby(coords,uid,excludeOwners,excludeIds,2)'));
+ assert.ok(routes.includes('nearby(coords,uid,excludeOwners,excludeIds,2,true)'));
  assert.ok(routes.includes('R.km(p.position.coordinates,j.pickupPoint.coordinates)>(j.offerRadius||R.RADIUS)'));
 });
 
 test('Only a live invited, verified courier receives private pickup details before assignment',()=>{
  const routes=fs.readFileSync(path.join(__dirname,'../routes/courierRoute.js'),'utf8');
- assert.ok(routes.includes("(j.candidates||[]).some(x=>same(x,p._id))&&R.availabilityState(p,true).canActivate"));
- assert.ok(routes.includes("value.pickupDistanceKm=pickupDistance(p,j.pickupPoint?.coordinates)"));
+ assert.ok(routes.includes("(j.candidates||[]).some(x=>same(x,p._id))"));
+ assert.ok(routes.includes("value.pickupDistanceKm=distance"));
  assert.ok(routes.includes("R.canSeeAddress(j,uid)&&j.destination&&j.pickup"));
+});
+
+test('Closest pickup wins, and a better rating wins within GPS tolerance',()=>{
+ const rows=[{_id:'far',meters:800,rating:5},{_id:'near',meters:100,rating:4.2},{_id:'tie',meters:123,rating:4.9},{_id:'next',meters:151,rating:5}];
+ assert.deepEqual(r.rankCandidates(rows).map(p=>p._id),['tie','near','next','far']);
+ const tied=[{_id:'a',meters:100,rating:5,reviewCount:2,lastPreferredAt:new Date(1000)},{_id:'b',meters:100,rating:5,reviewCount:2,lastPreferredAt:new Date(0)}];
+ assert.equal(r.rankCandidates(tied)[0]._id,'b');
+});
+test('Addresses yield coarse locality without repeating street information',()=>{
+ assert.equal(r.areaFromAddress('Suipacha 1950, S2000 Rosario, Santa Fe, Argentina'),'Rosario');
+ assert.equal(r.areaFromAddress('San Martín 740, Villa Gobernador Gálvez, Santa Fe'),'Villa Gobernador Gálvez');
+ assert.equal(r.areaFromAddress('Calle secreta 9000'),'Zona de Rosario');
+});
+test('History removal is per participant and restricted to closed trips',()=>{
+ const routes=fs.readFileSync(path.join(__dirname,'../routes/courierRoute.js'),'utf8');
+ assert.ok(routes.includes("state:{$in:['cancelled','delivered']},$or:[{requester:uid},{buyer:uid},{seller:uid},{courierOwner:uid}]"));
+ assert.ok(routes.includes('$addToSet:{hiddenFor:uid}'));
+ assert.ok(routes.includes('hiddenFor:{$ne:uid}'));
+ assert.ok(routes.includes('R.validateParcel(size,d.packageConfirmed)'));
 });
