@@ -50,8 +50,8 @@ async function reveal(req,res){
 }
 async function seller(req,res){
   try{
-    const user=await User.findOneAndUpdate({...filter(req),_id:req.params.id,role:{$in:["user","seller"]},blocked:{$ne:true},adminPasswordNonce:{$type:"string"}},{$set:{role:"seller"}},{new:true}).select(privateSelection);
-    if(!user)return res.status(409).json({message:"Solo se puede preparar un cliente provisional no bloqueado."});
+    const user=await User.findOneAndUpdate({...filter(req),_id:req.params.id,role:{$in:["user","seller"]},blocked:{$ne:true},adminRemovalAt:null},{$set:{role:"seller"}},{new:true}).select(privateSelection);
+    if(!user)return res.status(409).json({message:"Solo se puede habilitar un cliente registrado que no esté bloqueado ni en proceso de baja."});
     res.json({client:clientRow(user)});
   }catch(_){res.status(500).json({message:"No se pudo habilitar el perfil de negocio."});}
 }

@@ -205,8 +205,9 @@ exports.createProduct = async (req, res) => {
   let uploadedPublicId = null;
   let productSaved = false;
   try {
-    const business = await Business.findOne({ owner: req.user.id });
+    const business = await Business.findOne({ owner: req.user.id }).select("+adminRemovalAt");
     if (!business) return res.status(400).json({ message: "Crea tu negocio primero" });
+    if (business.adminRemovalAt) return res.status(409).json({message:"El negocio está en proceso de baja."});
     const virtual = business.virtualStore === true && await require("../utils/adminCommerce").isAdminCommerceId(req.user.id);
     if (!virtual && !business.location?.coordinates?.length)
       return res.status(400).json({ message: "Tu negocio no tiene ubicación. Editá tu negocio y agregá una dirección." });
@@ -237,6 +238,7 @@ exports.createProduct = async (req, res) => {
       flashOffer = buildFlashOffer(foHours, foDiscount);
     }
 
+    if (!await Business.exists({_id:business._id,adminRemovalAt:null})) throw Object.assign(new Error("El negocio está en proceso de baja."),{status:409});
     const newProduct = await Product.create({
       name: rest.name, description: rest.description, paused:false,
       category:       categoryValidation.category,
@@ -286,11 +288,12 @@ exports.updateProduct = async (req, res) => {
     const product = await Product.findById(req.params.id);
     if (!product) return res.status(404).json({ message: "Producto no encontrado" });
 
-    const business = await Business.findOne({ owner: req.user.id });
+    const business = await Business.findOne({ owner: req.user.id }).select("+adminRemovalAt");
     if (!business || product.businessId?.toString() !== business._id.toString()) {
       return res.status(403).json({ message: "No tenés permiso para gestionar este producto" });
     }
 
+    if (business.adminRemovalAt) return res.status(409).json({message:"El negocio está en proceso de baja."});
     if(product.promoReservation) return res.status(423).json({message:"Producto adherido a una campaña. Quitalo antes de editar; en vivo solo se permite marcar sin stock."});
     const requestedCategory = req.body.category ?? product.category;
     const categoryValidation = await validateProductCategory(business, requestedCategory);

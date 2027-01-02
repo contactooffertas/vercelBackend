@@ -7,9 +7,9 @@ function params(input, fallback=20){
 }
 async function shops(Business,query,sort,skip,limit){
   return Business.find(query)
-    .select('name city logo verified blocked blockedReason suspended owner strikeCount cuotaSuscriptor fechaPago fechaFinaliza createdAt')
+    .select('name city logo verified blocked blockedReason suspended virtualStore owner strikeCount cuotaSuscriptor fechaPago fechaFinaliza createdAt')
     .sort({...sort,_id:-1}).skip(skip).limit(limit)
-    .populate({path:'owner',select:'name email',skipInvalidIds:true}).lean();
+    .populate({path:'owner',select:'name email role',skipInvalidIds:true}).lean();
 }
 async function decorate(rows,Featured,Product,now){
   if(!rows.length)return [];

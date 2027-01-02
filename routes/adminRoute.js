@@ -137,11 +137,13 @@ router.patch("/clients/:id/seller",clients.ownerOnly,clients.seller);
 router.get("/users",              getAllUsers);
 router.patch("/users/:id/block",  toggleBlockUser);
 router.patch("/users/:id/role",   changeUserRole);
+router.delete("/users/:id", require("../authController/eliminaUsuarioController").adminDeleteUser);
 
 // ── NEGOCIOS ─────────────────────────────────────────────────────────────────
 router.get("/businesses",                         getAllBusinesses);
 router.patch("/businesses/:id/verify",            toggleVerifyBusiness);
 router.patch("/businesses/:id/block",             toggleBlockBusiness);
+router.delete("/businesses/:id", require("../authController/adminRemovalController").deleteBusiness);
 router.patch("/businesses/:id/subscription",      updateSubscription);
 
 // ── APELACIONES DE NEGOCIO ────────────────────────────────────────────────────
