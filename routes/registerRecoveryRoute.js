@@ -40,6 +40,8 @@ router.post('/register', async (req, res) => {
     const password = String(req.body?.password || '');
     const role = ['user', 'seller'].includes(req.body?.role) ? req.body.role : 'user';
     const terminosAceptados = req.body?.terminosAceptados === true;
+    let contact;
+    try { contact = require("../utils/clientProvisioning").contactFields(req.body); } catch(err) { return res.status(400).json({message:err.message}); }
 
     if (!name || !email || !password) {
       return res.status(400).json({ message: 'Completá nombre, email y contraseña.' });
@@ -56,14 +58,16 @@ router.post('/register', async (req, res) => {
     const code = Math.floor(100000 + Math.random() * 900000).toString();
     const expires = new Date(Date.now() + 10 * 60 * 1000);
 
-    let user = await User.findOne({ email });
+    let user = await User.findOne({ email }).select("+adminProvisionedAt");
 
-    if (user?.verified) {
+    if (user?.verified || user?.adminProvisionedAt) {
       return res.status(400).json({ message: 'Email ya registrado' });
     }
 
     if (user) {
       user.name = name;
+      if (req.body.whatsapp !== undefined) user.whatsapp=contact.whatsapp;
+      if (req.body.contactAddress !== undefined) user.contactAddress=contact.contactAddress;
       user.password = hashed;
       user.role = role;
       user.verificationCode = code;
@@ -75,6 +79,7 @@ router.post('/register', async (req, res) => {
       user = await User.create({
         name,
         email,
+        ...contact,
         password: hashed,
         role,
         verificationCode: code,

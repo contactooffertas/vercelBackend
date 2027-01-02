@@ -28,6 +28,13 @@ const userSchema = new mongoose.Schema(
     name:     String,
     email:    { type: String, unique: true },
     password: String,
+    // Datos privados: no incluir en perfiles públicos ni resultados de búsqueda.
+    whatsapp: { type: String, default: "", select: false },
+    contactAddress: { type: String, default: "", select: false },
+    adminCreatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", select: false },
+    adminProvisionedAt: { type: Date, select: false },
+    adminActivatedAt: { type: Date, select: false },
+    adminPasswordNonce: { type: String, select: false },
     role:     { type: String, enum: ["user", "seller", "admin"], default: "user" },
     blocked: { type: Boolean, default: false },
     avatar:        { type: String, default: "/assets/offerton.jpg" },

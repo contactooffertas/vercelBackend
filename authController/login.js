@@ -13,13 +13,14 @@ module.exports = async (req, res) => {
       return res.status(400).json({ message: "Email y contraseña son requeridos" });
     }
 
-    const user = await User.findOne({ email });
+    const user = await User.findOne({ email }).select("+adminProvisionedAt +adminPasswordNonce +adminActivatedAt");
     if (!user) return res.status(400).json({ message: "Credenciales inválidas" });
 
     const match = await bcrypt.compare(password, user.password);
     if (!match) return res.status(400).json({ message: "Credenciales inválidas" });
 
-    if (!user.verified) {
+    if (user.blocked) return res.status(403).json({message:"La cuenta está bloqueada."});
+    if (!user.verified && !user.adminProvisionedAt) {
       return res.status(403).json({
         message: "Primero verificá tu correo electrónico.",
         requiresVerification: true,
@@ -28,12 +29,16 @@ module.exports = async (req, res) => {
     }
 
     const token = jwt.sign(
-      { id: user._id, role: user.role },
+      { id: user._id, role: user.role, ...(user.adminPasswordNonce ? { provisional: true } : {}) },
       process.env.JWT_SECRET,
-      { expiresIn: "7d" }
+      { expiresIn: user.adminPasswordNonce ? "2h" : "7d" }
     );
 
-    return res.json({ token, user });
+    const publicUser=user.toObject();
+    for(const field of ["password","verificationCode","verificationCodeExpires","resetPasswordCode","resetPasswordCodeExpires","adminPasswordNonce","adminProvisionedAt","adminActivatedAt","adminCreatedBy"])delete publicUser[field];
+    publicUser.temporaryPasswordActive=!!user.adminPasswordNonce;
+    res.set("Cache-Control","no-store");
+    return res.json({ token, user:publicUser });
   } catch (err) {
     console.error("❌ LOGIN:", err.message);
     return res.status(503).json({

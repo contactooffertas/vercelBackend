@@ -25,7 +25,7 @@ function removeTempFile(path) {
 /* GET PROFILE + STATS */
 exports.getProfile = async (req, res) => {
   try {
-    const user = await User.findById(req.user.id).select('-password -verificationCode');
+    const user = await User.findById(req.user.id).select('-password -verificationCode -resetPasswordCode -resetPasswordCodeExpires +whatsapp +contactAddress');
     if (!user) return res.status(404).json({ message: 'Usuario no encontrado' });
 
     let productCount = 0;
@@ -54,9 +54,12 @@ exports.getProfile = async (req, res) => {
 exports.updateProfile = async (req, res) => {
   try {
     const { name, email } = req.body;
+    let contacts;
+    try { contacts=require('../utils/clientProvisioning').contactFields(req.body); } catch(err) { return res.status(400).json({message:err.message}); }
     if (email !== undefined) {
       if(typeof email !== 'string')return res.status(400).json({message:'Correo inválido'});
-      const current = await User.findById(req.user.id).select('email').lean();
+      const current = await User.findById(req.user.id).select('email +adminPasswordNonce').lean();
+      if(current?.adminPasswordNonce && current.email!==email)return res.status(409).json({message:'Cambiá primero tu contraseña temporal.'});
       if(current && current.email !== email){
         const protectedIdentity=await Promise.all(Object.values(require('../utils/publicIdentity').models()).map(({model})=>model.exists({owner:req.user.id,identityOfficial:true})));
         if(protectedIdentity.some(Boolean))return res.status(409).json({message:'Tu identidad oficial está vinculada a este correo. Pedí a la administración que retire la certificación antes de modificarlo.'});
@@ -66,9 +69,9 @@ exports.updateProfile = async (req, res) => {
     }
     const user = await User.findByIdAndUpdate(
       req.user.id,
-      { name, email },
+      { name, email, ...(req.body.whatsapp!==undefined?{whatsapp:contacts.whatsapp}:{}), ...(req.body.contactAddress!==undefined?{contactAddress:contacts.contactAddress}:{}) },
       { new: true }
-    ).select('-password -verificationCode');
+    ).select('-password -verificationCode -resetPasswordCode -resetPasswordCodeExpires +whatsapp +contactAddress');
     res.json({ message: 'Perfil actualizado', user });
   } catch (error) {
     res.status(500).json({ message: 'Error actualizando perfil' });
@@ -84,15 +87,19 @@ exports.changePassword = async (req, res) => {
     if (newPassword.length < 6)
       return res.status(400).json({ message: 'Mínimo 6 caracteres' });
 
-    const user = await User.findById(req.user.id);
+    const user = await User.findById(req.user.id).select('+adminPasswordNonce');
     if (!user) return res.status(404).json({ message: 'Usuario no encontrado' });
+    const provisional=!!user.adminPasswordNonce;
+    if(provisional && (typeof newPassword!=='string'||newPassword.length<10||newPassword===currentPassword))return res.status(400).json({message:'Elegí una clave nueva de al menos 10 caracteres.'});
+    if(provisional && req.body.terminosAceptados!==true)return res.status(400).json({message:'El titular debe aceptar los Términos y Condiciones.'});
 
     const isMatch = await bcrypt.compare(currentPassword, user.password);
     if (!isMatch) return res.status(400).json({ message: 'La contraseña actual es incorrecta' });
 
-    user.password = await bcrypt.hash(newPassword, 10);
-    await user.save();
-    res.json({ message: 'Contraseña actualizada correctamente' });
+    const hash=await bcrypt.hash(newPassword, 10);
+    const changed=await User.updateOne({_id:user._id,password:user.password},{$set:{password:hash,...(provisional?{adminActivatedAt:new Date(),terminosAceptados:true,terminosAceptadosAt:new Date()}: {})},$unset:{adminPasswordNonce:1}});
+    if(!changed.modifiedCount)return res.status(409).json({message:'La contraseña cambió. Iniciá sesión nuevamente.'});
+    res.json({ message: 'Contraseña actualizada correctamente',relogin:provisional });
   } catch (error) {
     res.status(500).json({ message: 'Error cambiando contraseña' });
   }
