@@ -1,6 +1,6 @@
 // La excepción comercial se concede exclusivamente a una cuenta verificada y administradora.
 const EMAIL = "gjoaquinreynoso@gmail.com";
-const OFFICIAL_NAME = "Rosario Market - Oficial";
+const OFFICIAL_NAME = "Rosario Market";
 const OFFICIAL_LOGO = "https://www.rosariomarket.com.ar/assets/navbarbolsa.png";
 const OFFICIAL_BRANDING = Object.freeze({name:OFFICIAL_NAME,logo:OFFICIAL_LOGO});
 const OFFICIAL_VIRTUAL = Object.freeze({city:"Rosario",address:"",location:null,virtualStore:true});
@@ -31,8 +31,11 @@ async function isAdminCommerceId(id) {
 }
 async function ensureVirtualBusiness(account,business) {
   if (!business || !account || String(business.owner)!==String(account._id)) return;
-  if (business.virtualStore === true && business.city === "Rosario" && business.address === "" && business.location === null &&
-      business.name === OFFICIAL_NAME && business.logo === OFFICIAL_LOGO) return;
+  if (business.virtualStore === true && business.city === "Rosario" && business.address === "" && business.location === null) {
+    if (business.name !== OFFICIAL_NAME || business.logo !== OFFICIAL_LOGO)
+      await require("../models/businessModel").updateOne({_id:business._id,owner:account._id},{$set:OFFICIAL_BRANDING});
+    return;
+  }
   // Remove inherited coordinates only from this institutional store and its catalog.
   await require("../models/productoModel").updateMany({businessId:business._id},{$set:{location:null,deliveryRadius:0}});
   await require("../models/businessModel").updateOne({_id:business._id,owner:account._id},{$set:{...OFFICIAL_BRANDING,...OFFICIAL_VIRTUAL}});

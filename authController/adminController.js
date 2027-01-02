@@ -108,6 +108,7 @@ exports.changeUserRole = async (req, res) => {
     const { role } = req.body;
     if (!["user", "seller", "admin"].includes(role))
       return res.status(400).json({ message: "Rol inválido" });
+    if(role==="admin" && await User.exists({_id:req.params.id,adminPasswordNonce:{$type:"string"}}))return res.status(400).json({message:"Un cliente con clave temporal no puede ser administrador."});
     const user = await User.findByIdAndUpdate(req.params.id, { role }, { new: true }).select("-password");
     res.json({ message: "Rol actualizado", user });
   } catch (err) {

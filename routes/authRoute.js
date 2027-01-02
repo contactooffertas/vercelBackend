@@ -307,7 +307,7 @@ router.post('/reset-password', async (req, res) => {
     if (newPassword.length < 6)
       return res.status(400).json({ message: 'Mínimo 6 caracteres' });
 
-    const user = await User.findOne({ email });
+    const user = await User.findOne({ email }).select('+adminPasswordNonce');
     if (!user) return res.status(400).json({ message: 'Usuario no encontrado' });
 
     if (
@@ -319,6 +319,7 @@ router.post('/reset-password', async (req, res) => {
     }
 
     user.password                 = await bcrypt.hash(newPassword, 10);
+    if(user.adminPasswordNonce){user.adminPasswordNonce=undefined;user.adminActivatedAt=new Date();user.verified=true;}
     user.resetPasswordCode        = null;
     user.resetPasswordCodeExpires = null;
     await user.save();

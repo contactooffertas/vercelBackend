@@ -129,6 +129,11 @@ router.patch("/lodging/reviews/:id",require("../routes/lodgingRoute").adminRevie
 router.delete("/categories/:id", adminDeleteCategory);
 
 // ── USUARIOS ─────────────────────────────────────────────────────────────────
+const clients=require("../authController/adminClientsController");
+router.get("/clients",clients.ownerOnly,clients.list);
+router.post("/clients",clients.ownerOnly,clients.create);
+router.get("/clients/:id/password",clients.ownerOnly,clients.reveal);
+router.patch("/clients/:id/seller",clients.ownerOnly,clients.seller);
 router.get("/users",              getAllUsers);
 router.patch("/users/:id/block",  toggleBlockUser);
 router.patch("/users/:id/role",   changeUserRole);
