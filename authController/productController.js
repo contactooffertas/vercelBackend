@@ -10,6 +10,23 @@ const Featured = require("../models/featuredModel");
 const User     = require("../models/userModel");
 const cloudinary = require("../config/cloudinary");
 const fs = require("fs");
+const {currentGallery, publicIds, planGallery, galleryFields} = require("../utils/productGallery");
+async function prepareGallery(product, req, uploaded) {
+  const files = req.files || (req.file ? [req.file] : []);
+  const plan = planGallery(product, req.body, files);
+  if (!plan) return null;
+  const gallery = [];
+  for (const item of plan) {
+    if (item.file === undefined) { gallery.push(item); continue; }
+    const result = await cloudinary.uploader.upload(files[item.file].path, { folder: "products" });
+    uploaded.push(result.public_id);
+    gallery.push({url:result.secure_url, id:result.public_id});
+  }
+  return galleryFields(gallery);
+}
+function cleanProductFiles(req) {
+  for (const file of req.files || (req.file ? [req.file] : [])) removeTempFile(file.path);
+}
 const {sharedRead,publicMetadataHeaders}=require("../utils/sharedPublicRead");
 const {catalogLimit,MAX_ROTATING_LIMIT,literalProductSearch,PUBLIC_PRODUCT_SELECT,PUBLIC_PRODUCT_PROJECT}=require("../utils/catalogBudget");
 
@@ -143,6 +160,7 @@ function normalizeProductMedia(p) {
   } else if (legacyImage && !p.image) {
     p.image = legacyImage;
   }
+  p.images = currentGallery(p).map(photo => photo.url);
   return p;
 }
 
@@ -202,7 +220,7 @@ exports.getMyProducts = async (req, res) => {
 };
 
 exports.createProduct = async (req, res) => {
-  let uploadedPublicId = null;
+  const uploaded = [];
   let productSaved = false;
   try {
     const business = await Business.findOne({ owner: req.user.id }).select("+adminRemovalAt");
@@ -217,13 +235,7 @@ exports.createProduct = async (req, res) => {
       return res.status(400).json({ message: categoryValidation.message });
     }
 
-    let imageUrl = null, publicId = null;
-    if (req.file) {
-      const result = await cloudinary.uploader.upload(req.file.path, { folder: "products" });
-      imageUrl = result.secure_url;
-      publicId = result.public_id;
-      uploadedPublicId = result.public_id;
-    }
+    const media = await prepareGallery(null, req, uploaded);
 
     const {
       price, discount, stock, deliveryRadius, originalPrice,
@@ -250,8 +262,7 @@ exports.createProduct = async (req, res) => {
       flashOffer,
       user:           req.user.id,
       businessId:     business._id,
-      image:          imageUrl,
-      imagePublicId:  publicId,
+      ...media,
       location:       virtual ? null : { type: "Point", coordinates: business.location.coordinates },
       blocked:        false,
       blockedReason:  "",
@@ -274,15 +285,15 @@ exports.createProduct = async (req, res) => {
 
     res.status(201).json(normalizeFlashOffer(newProduct.toObject()));
   } catch (err) {
-    if (uploadedPublicId && !productSaved) await safeCloudinaryDestroy(uploadedPublicId);
-    res.status(500).json({ message: "Error creando producto", detail: err.message });
+    if (!productSaved) await Promise.all(uploaded.map(safeCloudinaryDestroy));
+    res.status(err.status || 500).json({ message: err.status ? err.message : "Error creando producto", detail: err.message });
   } finally {
-    removeTempFile(req.file?.path);
+    cleanProductFiles(req);
   }
 };
 
 exports.updateProduct = async (req, res) => {
-  let uploadedPublicId = null;
+  const uploaded = [];
   let productSaved = false;
   try {
     const product = await Product.findById(req.params.id);
@@ -302,16 +313,10 @@ exports.updateProduct = async (req, res) => {
     }
 
     const previousPrice = require("../utils/promoRules").referencePrice(product);
-    const previousPublicId = product.imagePublicId;
-    if (req.file) {
-      const result = await cloudinary.uploader.upload(req.file.path, { folder: "products" });
-      uploadedPublicId = result.public_id;
-      product.image = result.secure_url;
-      product.imagePublicId = result.public_id;
-    } else if (req.body.removeImage === true || req.body.removeImage === "true") {
-      product.image = null;
-      product.imagePublicId = null;
-    }
+    const previousIds = publicIds(product);
+    const existingMedia = normalizeProductMedia(product.toObject());
+    const media = await prepareGallery(existingMedia, req, uploaded);
+    if (media) Object.assign(product, media);
 
     const {
       price, discount, stock, deliveryRadius, originalPrice,
@@ -356,15 +361,13 @@ exports.updateProduct = async (req, res) => {
     }
     await product.save();
     productSaved = true;
-    if (previousPublicId && previousPublicId !== product.imagePublicId) {
-      await safeCloudinaryDestroy(previousPublicId);
-    }
+    if (media) await Promise.all(previousIds.filter(id => !publicIds(product).includes(id)).map(safeCloudinaryDestroy));
     res.json(normalizeFlashOffer(product.toObject()));
   } catch (err) {
-    if (uploadedPublicId && !productSaved) await safeCloudinaryDestroy(uploadedPublicId);
-    res.status(500).json({ message: "Error actualizando producto", detail: err.message });
+    if (!productSaved) await Promise.all(uploaded.map(safeCloudinaryDestroy));
+    res.status(err.status || 500).json({ message: err.status ? err.message : "Error actualizando producto", detail: err.message });
   } finally {
-    removeTempFile(req.file?.path);
+    cleanProductFiles(req);
   }
 };
 
@@ -372,7 +375,7 @@ exports.deleteProduct = async (req, res) => {
   try {
     const product = await Product.findOneAndDelete({_id:req.params.id,user:req.user.id,promoReservation:{$exists:false}});
     if (!product) return res.status(404).json({ message: "Producto no encontrado" });
-    await safeCloudinaryDestroy(product.imagePublicId);
+    await Promise.all(publicIds(product).map(safeCloudinaryDestroy));
     res.json({ message: "Producto eliminado" });
   } catch (err) {
     res.status(500).json({ message: "Error eliminando producto" });

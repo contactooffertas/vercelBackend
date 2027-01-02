@@ -285,7 +285,7 @@ async function deleteAccount(req, res, userId, adminActor = null) {
       summary.products = products.length;
 
       for (const p of products) {
-        await safeCloudinaryDestroy(p.imagePublicId);
+        await Promise.all(require("../utils/productGallery").publicIds(p).map(safeCloudinaryDestroy));
         await Product.findByIdAndDelete(p._id);
       }
 
@@ -298,7 +298,7 @@ async function deleteAccount(req, res, userId, adminActor = null) {
     // ── 2. Eliminar productos sueltos del user (por si acaso) ──────────────
     const orphanProducts = await Product.find({ user: userId });
     for (const p of orphanProducts) {
-      await safeCloudinaryDestroy(p.imagePublicId);
+      await Promise.all(require("../utils/productGallery").publicIds(p).map(safeCloudinaryDestroy));
       await Product.findByIdAndDelete(p._id);
       summary.products += 1;
     }

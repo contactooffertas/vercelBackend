@@ -714,10 +714,10 @@ exports.adminDeleteProduct = async (req, res) => {
       await createDBNotification(ownerId, "🗑️ Producto eliminado", msg, "product_deleted", { productId: product._id });
     }
 
-    if (product.imagePublicId) {
+    if (require("../utils/productGallery").publicIds(product).length) {
       try {
         const cloudinary = require("../config/cloudinary");
-        await cloudinary.uploader.destroy(product.imagePublicId);
+        await Promise.all(require("../utils/productGallery").publicIds(product).map(id=>cloudinary.uploader.destroy(id)));
       } catch (_) {}
     }
 

@@ -37,7 +37,7 @@ exports.deleteBusiness = async (req, res) => {
       await log.updateOne({_id:audit},{$set:{status:"cancelled"}});
       return res.status(409).json({message:"Hay un pedido nuevo. Resolvelo antes de eliminar el negocio."});
     }
-    const products = await Product.find({businessId:id}).select("_id imagePublicId").lean();
+    const products = await Product.find({businessId:id}).select("_id imagePublicId imagePublicIds").lean();
     const ids = products.map(p=>p._id);
     // Preserve completed purchase receipts, and don't associate them to a future shop.
     await Order.updateMany({businessId:id},{$set:{businessId:new mongoose.Types.ObjectId(),businessName:"Negocio dado de baja",businessPhone:""}});
@@ -53,7 +53,7 @@ exports.deleteBusiness = async (req, res) => {
     const deleted = await Business.deleteOne({_id:id,adminRemovalAt:now});
     if (deleted.deletedCount !== 1) throw new Error("La baja cambió de estado.");
     await log.updateOne({_id:audit},{$set:{status:"completed",completedAt:new Date(),products:ids.length}});
-    const assets = [business.logoPublicId,...products.map(p=>p.imagePublicId)].filter(Boolean);
+    const assets = [business.logoPublicId,...products.flatMap(p=>require("../utils/productGallery").publicIds(p))].filter(Boolean);
     for(let i=0;i<assets.length;i+=10) await Promise.all(assets.slice(i,i+10).map(destroyAsset));
     return res.json({success:true,message:"Negocio eliminado. La cuenta del titular sigue activa.",products:ids.length});
   } catch (err) {
