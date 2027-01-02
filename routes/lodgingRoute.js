@@ -35,7 +35,7 @@ const proofsFor=doc=>Evidence.find(proofQuery(doc)).select('kind hash expiresAt'
 const publicStages=[
  {$lookup:{from:User.collection.name,localField:"owner",foreignField:"_id",as:"account",pipeline:[{$match:{verified:true,blocked:{$ne:true}}},{$project:{_id:1}}]}},
  {$match:{"account.0":{$exists:true}}},
- {$lookup:{from:Business.collection.name,localField:"businessId",foreignField:"_id",as:"business",let:{listingOwner:"$owner"},pipeline:[{$match:{blocked:{$ne:true},suspended:{$ne:true},categories:"hospedaje",$expr:{$eq:["$owner","$$listingOwner"]}}},{$project:{name:1,phone:1,logo:1}}]}},
+ {$lookup:{from:Business.collection.name,localField:"businessId",foreignField:"_id",as:"business",let:{listingOwner:"$owner"},pipeline:[{$match:{blocked:{$ne:true},suspended:{$ne:true},$expr:{$eq:["$owner","$$listingOwner"]}}},{$project:{name:1,phone:1,logo:1}}]}},
  {$lookup:{from:Business.collection.name,localField:"owner",foreignField:"owner",as:"blockedBusiness",pipeline:[{$match:{$or:[{blocked:true},{suspended:true}]}},{$limit:1},{$project:{_id:1}}]}},
  {$lookup:{from:ServiceProvider.collection.name,localField:"owner",foreignField:"owner",as:"blockedProfessional",pipeline:[{$match:{blocked:true}},{$limit:1},{$project:{_id:1}}]}},
  {$match:{$or:[{businessId:{$ne:null},"business.0":{$exists:true}},{businessId:null,"blockedBusiness.0":{$exists:false},"blockedProfessional.0":{$exists:false}}]}},
@@ -45,7 +45,7 @@ const photoBase="https://new-backend-lovat.vercel.app/api/lodging/";
 const imageURL=(kind)=>({$concat:[photoBase,{$toString:"$_id"},"/photo/"+kind]});
 const ownerAllowed=async(doc,owner)=>{
  if(!await User.exists({_id:owner,verified:true,blocked:{$ne:true}}))return false;
- if(doc.businessId)return !!await Business.exists({_id:doc.businessId,owner,blocked:{$ne:true},suspended:{$ne:true},categories:"hospedaje"});
+ if(doc.businessId)return !!await Business.exists({_id:doc.businessId,owner,blocked:{$ne:true},suspended:{$ne:true}});
  return !await Business.exists({owner,$or:[{blocked:true},{suspended:true}]})&&!await ServiceProvider.exists({owner,blocked:true});
 };
 const ratings=[
@@ -129,8 +129,8 @@ router.get("/mine",auth,wrap(async(req,res)=>{
 async function save(req,res){
  const cat=await requiredCategory(),data=req.body||{},owner=oid(req.user.id);
  await checkUser(req);rate(owner,"save",10);if(!req.params.id&&await Lodging.countDocuments({owner})>=10)throw fail(409,"Límite de diez fichas por cuenta. Contactá a administración.");
- const business=data.businessId?await Business.findOne({_id:oid(data.businessId),owner,blocked:{$ne:true},suspended:{$ne:true},categories:"hospedaje"}).select("name location address").lean():null;
- if(data.businessId&&!business)throw fail(403,"El negocio debe ser tuyo y tener el rubro Hospedaje.");
+ const business=data.businessId?await Business.findOne({_id:oid(data.businessId),owner,blocked:{$ne:true},suspended:{$ne:true}}).select("name location address").lean():null;
+ if(data.businessId&&!business)throw fail(403,"El negocio debe ser tuyo y estar habilitado.");
  if(!await ownerAllowed({businessId:business?._id},owner))throw fail(403,"No se puede inscribir desde esta cuenta.");
  let doc=req.params.id?await Lodging.findOne({_id:oid(req.params.id),owner}).select("+owner"):new Lodging({owner,category:"hospedaje"});
  if(!doc)throw fail(404,"Ficha no encontrada");

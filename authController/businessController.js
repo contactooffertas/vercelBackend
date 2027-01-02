@@ -178,7 +178,7 @@ exports.upsertBusiness = async (req, res) => {
       ]);
       categories = categories
         .map(normalizeCategory)
-        .filter((value) => validCategorySlugs.has(value))
+        .filter((value) => value !== "hospedaje" && validCategorySlugs.has(value))
         .filter((value, i, arr) => arr.indexOf(value) === i)
         .slice(0, 2);
       if (categories.includes(SUPERMARKET_CATEGORY)) categories = [SUPERMARKET_CATEGORY];
