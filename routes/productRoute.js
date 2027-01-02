@@ -40,9 +40,9 @@ router.get("/",                    getPublicProducts);
 
 // ===== RUTAS PRIVADAS =====
 router.get("/my-products",         auth, getMyProducts);
-router.post("/",                   auth, upload.single("image"), createProduct);
+router.post("/",                   auth, upload.array("image", 3), createProduct);
 router.patch("/:id/pause", auth, setProductPause);
-router.put("/:id",                 auth, upload.single("image"), updateProduct);
+router.put("/:id",                 auth, upload.array("image", 3), updateProduct);
 router.delete("/:id",              auth, deleteProduct);
 
 // ── Oferta Flash ─────────────────────────────────────────────────────────

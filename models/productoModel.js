@@ -12,6 +12,8 @@ const productoSchema = new mongoose.Schema(
     category:      { type: String, default: "general" },
     image:         { type: String },
     imagePublicId: { type: String },
+    images: { type: [String], default: undefined, validate: v => !v || v.length <= 3 },
+    imagePublicIds: { type: [String], default: undefined },
     deliveryRadius: { type: Number, default: 0 },
 
     user:       { type: mongoose.Schema.Types.ObjectId, ref: "User" },
