@@ -49,7 +49,7 @@ function dispatchSoon(){
 }
 router.get('/merchant',auth,wrap(async(req,res)=>{
  res.set('Cache-Control','no-store');
- const [raw,b,isSuperAdmin]=await Promise.all([service.refresh(),eligibleBusiness(req.user.id),isAdminCommerceId(req.user.id)]);
+ const [raw,b,isSuperAdmin]=await Promise.all([service.readPublic(),eligibleBusiness(req.user.id),isAdminCommerceId(req.user.id)]);
  const c=b?active(raw):null;
  const products=b?await Product.find({businessId:b._id}).select('name price discount stock paused blocked promoReservation').lean():[];
  res.json({campaign:dto(c,c?.entries.filter(e=>String(e.owner)===String(req.user.id)&&String(e.business)===String(b._id))||[]),products,hasBusiness:!!b,isSuperAdmin,accepted:!!(c&&hasAccepted(c,req.user.id,b._id))});

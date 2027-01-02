@@ -38,12 +38,12 @@ test('campaigns avoid transactions only while state and notice remain current',a
   const refresh=async()=>{refreshes++;return 'transaction';};
   assert.equal(await readPublicCampaign(async()=>null,refresh,()=>now),null);
   assert.equal(await readPublicCampaign(async()=>campaign,refresh,()=>now),campaign);
-  assert.equal(await readPublicCampaign(async()=>({...campaign,pausedAt:new Date(now)}),refresh,()=>now+4*DAY).then(c=>c.status),'COUNTDOWN_24H');
-  assert.equal(refreshes,0);
+  assert.equal(await readPublicCampaign(async()=>({...campaign,pausedAt:new Date(now)}),refresh,()=>now+4*DAY),'transaction');
+  assert.equal(refreshes,1);
   for(const [c,at] of [[campaign,now+DAY],[{...campaign,status:'LIVE',notices:[{stage:'PUBLIC_LIVE'}]},now+3*DAY],[{...campaign,notices:[]},now],[{...campaign,status:'RECRUITING',entries:Array(10).fill({})},now]]){
     assert.equal(await readPublicCampaign(async()=>c,refresh,()=>at),'transaction');
   }
-  assert.equal(refreshes,4);
+  assert.equal(refreshes,5);
   assert.equal(needsRefresh({...campaign,status:'LIVE',notices:[{stage:'PUBLIC_LIVE'}]},now+DAY),false);
 });
 test('only explicit metadata GET/HEAD skips the campaign price guard',()=>{

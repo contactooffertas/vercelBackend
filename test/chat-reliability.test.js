@@ -315,3 +315,17 @@ test('Vercel confirms saved chat message while push remains pending',async()=>{
   assert.ok(background);
   finishPush({totalDelivered:1});await background;
 });
+test('bell unread summary scopes both reads to participant and omits read conversations and identities',async()=>{
+ const now=new Date(),rows=[{_id:'a',clearedAtBy:[]},{_id:'b',clearedAtBy:[]}];let calls=0,projection,header;
+ const Conversation={find(filter){
+  assert.equal(filter.participants,'me');assert.equal(filter.deletedBy.$nin[0],'me');calls++;
+  if(calls===1)return {select(){return this},lean:async()=>rows};
+  assert.equal(filter._id.$in.join(','),'a');
+  return {select(v){projection=v;return this},populate(){return this},sort(){return this},lean:async()=>[{_id:'a',participants:[{_id:'me',name:'Yo'},{_id:'other',name:'Otro'}],lastMessage:{_id:'m',text:'hola',createdAt:now},updatedAt:now}]};
+ }};
+ const c=controller({...simple,mongoose:{Types:{ObjectId:TestObjectId}},'../models/chatModel':{Conversation,Message:{aggregate:async()=>[{_id:'a',count:3}]}}});
+ const res=response();res.set=(key,value)=>{header=value;return res};
+ await c.getConversations({user:{id:'me'},query:{unread:'1'}},res);
+ assert.equal(calls,2);assert.equal(header,'private, no-store');assert.equal(res.body.length,1);
+ assert.equal(res.body[0].unreadCount,3);assert.equal(res.body[0].other.name,'Otro');assert.ok(!projection.includes('chatLastSeenAt'));
+});
