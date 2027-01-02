@@ -21,6 +21,7 @@ const businessSchema = new mongoose.Schema(
     identityNote: { type: String, default: "", select: false },
     identityReviewedAt: { type: Date, default: null },
     blocked: { type: Boolean, default: false },
+    adminRemovalAt: { type: Date, default: null, select: false },
     blockedReason: { type: String, default: "" },
     categories: [String],
     paymentMethods: {

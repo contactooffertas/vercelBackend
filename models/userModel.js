@@ -37,6 +37,7 @@ const userSchema = new mongoose.Schema(
     adminPasswordNonce: { type: String, select: false },
     role:     { type: String, enum: ["user", "seller", "admin"], default: "user" },
     blocked: { type: Boolean, default: false },
+    adminRemovalAt: { type: Date, default: null, select: false },
     avatar:        { type: String, default: "/assets/offerton.jpg" },
     avatarPublicId: String,
     businessId:    { type: mongoose.Schema.Types.ObjectId, ref: "Business" },

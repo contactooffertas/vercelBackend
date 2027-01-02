@@ -111,7 +111,7 @@ async function safeCloudinaryDestroy(publicId) {
 exports.requestDeletion = async (req, res) => {
   try {
     const userId = req.user._id || req.user.id;
-    const { reason = "" } = req.body;
+    const reason = String(req.body?.reason || "").slice(0,500);
 
     const user = await User.findById(userId);
     if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
@@ -127,7 +127,7 @@ exports.requestDeletion = async (req, res) => {
       userId:    user._id,
       userName:  user.name,
       userEmail: user.email,
-      userRole:  user.role,
+      userRole:  user.role === "user" ? "buyer" : user.role,
       reason,
       status:    "pending",
       ipAddress: req.ip,
@@ -148,16 +148,27 @@ exports.requestDeletion = async (req, res) => {
 // Confirmación final: elimina todo y envía email
 // Body: { password: string, reason?: string }
 // ─────────────────────────────────────────────────────────────────────────────
-exports.confirmDeletion = async (req, res) => {
-  const userId = req.user._id || req.user.id;
+async function deleteAccount(req, res, userId, adminActor = null) {
 
   let deletion = null;
 
   try {
-    const { reason = "" } = req.body;
+    const reason = adminActor ? "Baja administrativa" : String(req.body?.reason || "").slice(0,500);
 
     const user = await User.findById(userId);
     if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
+
+    if (adminActor) {
+      if (user.role === "admin" || String(user._id) === String(adminActor))
+        return res.status(403).json({message:"Las cuentas administradoras están protegidas."});
+      const Order = require("../models/orderModel");
+      const business = await Business.findOne({owner:userId}).select("_id virtualStore").lean();
+      if (business?.virtualStore) return res.status(403).json({message:"El negocio institucional está protegido."});
+      const parties = [{user:userId}, ...(business ? [{businessId:business._id}] : [])];
+      if (await Order.exists({$or:parties,status:{$in:["pending","confirmed","shipped"]}}))
+        return res.status(409).json({message:"Hay pedidos en curso. Resolvelos antes de eliminar la cuenta."});
+      // Do not allow a deleted account's token to begin new operations.
+    }
 
     // Do not erase the evidence or identity lock of a courier with an unresolved serious case.
     const {Courier:CourierProfile}=require('../models/courierModels');
@@ -167,10 +178,17 @@ exports.confirmDeletion = async (req, res) => {
       catch(e){if(e.status)return res.status(e.status).json({message:e.message});throw e;}
     }
 
+    if (adminActor) {
+      const now = new Date();
+      const locked = await User.findOneAndUpdate({_id:userId,role:{$ne:"admin"},$or:[{adminRemovalAt:null},{adminRemovalAt:{$lt:new Date(now.getTime()-120000)}}]},{$set:{blocked:true,adminRemovalAt:now}});
+      if (!locked) return res.status(409).json({message:"La cuenta ya se está eliminando. Actualizá antes de volver a intentar."});
+      console.info("[admin account deletion]", String(adminActor), String(userId));
+    }
+
     // Crear/actualizar registro de eliminación
     deletion = await EliminaUsuario.findOneAndUpdate(
       { userId, status: { $in: ["pending", "processing"] } },
-      { status: "processing", reason: reason || "" },
+      { $set: { status: "processing", reason: reason || "", userName:user.name || user.email, userEmail:user.email, userRole:user.role === "user" ? "buyer" : user.role, ...(adminActor?{adminActor}: {}) } },
       { new: true, upsert: true }
     );
 
@@ -179,7 +197,7 @@ exports.confirmDeletion = async (req, res) => {
         userId:    user._id,
         userName:  user.name,
         userEmail: user.email,
-        userRole:  user.role,
+        userRole:  user.role === "user" ? "buyer" : user.role,
         reason,
         status:    "processing",
         ipAddress: req.ip,
@@ -271,6 +289,7 @@ exports.confirmDeletion = async (req, res) => {
         await Product.findByIdAndDelete(p._id);
       }
 
+      await require("../models/featuredModel").deleteMany({business:business._id});
       // Logo del negocio
       await safeCloudinaryDestroy(business.logoPublicId);
       await Business.findByIdAndDelete(business._id);
@@ -355,7 +374,7 @@ exports.confirmDeletion = async (req, res) => {
 
     return res.json({
       success: true,
-      message: "Cuenta eliminada exitosamente. Recibirás un correo de confirmación.",
+      message: emailOk ? "Cuenta eliminada y correo de confirmación enviado." : "Cuenta eliminada. No se pudo enviar el correo de confirmación.",
       summary,
     });
   } catch (err) {
@@ -368,6 +387,13 @@ exports.confirmDeletion = async (req, res) => {
 
     return res.status(500).json({ message: "Error al eliminar la cuenta. Contactá soporte." });
   }
+}
+
+exports.confirmDeletion = (req,res) => deleteAccount(req,res,req.user._id || req.user.id);
+exports.adminDeleteUser = (req,res) => {
+  if(req.user?.role !== "admin") return res.status(403).json({message:"Acceso denegado"});
+  if(req.body?.confirm !== true || !/^[a-f0-9]{24}$/i.test(req.params.id)) return res.status(400).json({message:"Confirmación de baja requerida."});
+  return deleteAccount(req,res,req.params.id,req.user.id);
 };
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -147,6 +147,7 @@ function passwordChangedHTML(name) {
 router.post('/register', async (req, res) => {
   try {
     const { name, email, password, role, terminosAceptados } = req.body;
+    if (role && !["user","seller"].includes(role)) return res.status(400).json({message:"Tipo de cuenta inválido."});
 
     if (!terminosAceptados) {
       return res.status(400).json({ message: 'Debés aceptar los Términos y Condiciones para registrarte.' });
@@ -163,7 +164,7 @@ router.post('/register', async (req, res) => {
       name,
       email,
       password:                hashed,
-      role,
+      role:                    role || "user",
       verificationCode:        code,
       verificationCodeExpires: expires,
       terminosAceptados:       true,
@@ -344,6 +345,9 @@ router.post('/reset-password', async (req, res) => {
 });
 
 // ── UPDATE PROFILE ────────────────────────────────────────────────────────────
+router.get('/session', authMiddleware, (req, res) => {
+  res.set('Cache-Control', 'no-store').json(req.authAccount);
+});
 router.put('/update', authMiddleware, userController.updateProfile);
 
 module.exports = router;

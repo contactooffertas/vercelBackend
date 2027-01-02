@@ -38,6 +38,7 @@ const eliminaUsuarioSchema = new mongoose.Schema(
     requestedAt: { type: Date, default: Date.now },
     completedAt: { type: Date },
     ipAddress:   { type: String },
+    adminActor: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
 
     // El mail de confirmación se envió
     emailSent: { type: Boolean, default: false },

@@ -145,7 +145,8 @@ exports.upsertBusiness = async (req, res) => {
       if (req.file?.path) fs.unlink(req.file.path,()=>{});
       return res.status(error.status || 400).json({message:error.message});
     }
-    const current=await Business.findOne({owner:req.user.id}).sort({_id:1}).select("_id name identityOfficial owner").lean();
+    const current=await Business.findOne({owner:req.user.id}).sort({_id:1}).select("_id name identityOfficial owner +adminRemovalAt").lean();
+    if(current?.adminRemovalAt) { if(req.file?.path)fs.unlink(req.file.path,()=>{}); return res.status(409).json({message:"El negocio está en proceso de baja."}); }
     const {claimName}=require("../utils/publicIdentity");
     const identityNameKey=await claimName({kind:"business",owner:req.user.id,current,name:businessName});
     let logoUrl, logoPublicId;
@@ -209,7 +210,7 @@ exports.upsertBusiness = async (req, res) => {
 
     // Existing certified listings cannot be renamed, including concurrent
     // requests that began before an admin approved their identity.
-    const filter=current ? {_id:current._id,owner:req.user.id,name:current.name,...(current.name!==businessName?{identityOfficial:{$ne:true}}:{})}
+    const filter=current ? {_id:current._id,owner:req.user.id,name:current.name,adminRemovalAt:null,...(current.name!==businessName?{identityOfficial:{$ne:true}}:{})}
       : {_id:req.user.id,owner:req.user.id,identityOfficial:{$ne:true}};
     const business = await Business.findOneAndUpdate(filter, updateData, { new:true, upsert:!current, runValidators:true });
     if(!business)return res.status(409).json({message:"El negocio cambió durante la edición. Volvé a cargarlo."});
@@ -220,6 +221,7 @@ exports.upsertBusiness = async (req, res) => {
       await Product.updateMany({businessId:business._id},{$set:{location:null,deliveryRadius:0}});
     } else {
       await User.findByIdAndUpdate(req.user.id, { lat, lng, locationEnabled: true, businessId: business._id });
+      await User.updateOne({_id:req.user.id,role:"user"},{$set:{role:"seller"}});
       await syncProductsLocation(business._id, lng, lat);
     }
 

@@ -92,8 +92,9 @@ exports.getAllUsers = async (req, res) => {
 
 exports.toggleBlockUser = async (req, res) => {
   try {
-    const user = await User.findById(req.params.id);
+    const user = await User.findById(req.params.id).select("+adminRemovalAt");
     if (!user) return res.status(404).json({ message: "Usuario no encontrado" });
+    if (user.adminRemovalAt) return res.status(409).json({message:"La cuenta está en proceso de baja."});
     if (user.role === "admin") return res.status(400).json({ message: "No se puede bloquear a un admin" });
     user.blocked = !user.blocked;
     await user.save();
@@ -109,7 +110,8 @@ exports.changeUserRole = async (req, res) => {
     if (!["user", "seller", "admin"].includes(role))
       return res.status(400).json({ message: "Rol inválido" });
     if(role==="admin" && await User.exists({_id:req.params.id,adminPasswordNonce:{$type:"string"}}))return res.status(400).json({message:"Un cliente con clave temporal no puede ser administrador."});
-    const user = await User.findByIdAndUpdate(req.params.id, { role }, { new: true }).select("-password");
+    const user = await User.findOneAndUpdate({_id:req.params.id,adminRemovalAt:null}, { role }, { new: true }).select("name email role blocked createdAt");
+    if(!user)return res.status(409).json({message:"La cuenta no está disponible."});
     res.json({ message: "Rol actualizado", user });
   } catch (err) {
     res.status(500).json({ message: "Error" });
@@ -152,7 +154,8 @@ exports.toggleVerifyBusiness = async (req, res) => {
 exports.toggleBlockBusiness = async (req, res) => {
   try {
     const { reason } = req.body;
-    const biz = await Business.findById(req.params.id);
+    const biz = await Business.findById(req.params.id).select("+adminRemovalAt");
+    if (biz?.adminRemovalAt) return res.status(409).json({message:"El negocio está en proceso de baja."});
     if (!biz) return res.status(404).json({ message: "Negocio no encontrado" });
 
     const wasBlocked = biz.blocked;
