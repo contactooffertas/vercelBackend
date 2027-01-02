@@ -186,6 +186,28 @@ exports.getConversations = async (req, res) => {
   try {
     const me = req.user?._id || req.user?.id;
 
+    // Bell badges need unread conversations only, not identity lookups or full chat history.
+    // Keep the same participant, deletion, expiry and clear-cutoff semantics as the full inbox.
+    if (req.query?.unread === '1') {
+      const scope = { participants: me, deletedBy: { $nin: [me] } };
+      const rows = await Conversation.find(scope).select('_id clearedAtBy').lean();
+      const userId = new (require('mongoose').Types.ObjectId)(String(me));
+      const counts = await batchUnread(Message, rows, userId, clearedAtFor);
+      const ids = rows.filter(c => (counts.get(String(c._id)) || 0) > 0).map(c => c._id);
+      const result = ids.length ? await Conversation.find({...scope, _id: {$in:ids}})
+        .select('participants lastMessage updatedAt clearedAtBy kind name')
+        .populate('participants','name')
+        .populate({path:'lastMessage',select:'text createdAt'})
+        .sort({updatedAt:-1}).lean() : [];
+      res.set('Cache-Control','private, no-store');
+      return res.json(result.map(c => {
+        const other = c.participants.find(p => String(p._id) !== String(me));
+        const cutoff = clearedAtFor(c,me);
+        const last = c.lastMessage && (!cutoff || new Date(c.lastMessage.createdAt)>cutoff) ? c.lastMessage : null;
+        return {_id:c._id,other:other?{name:other.name}:null,lastMessage:last,updatedAt:c.updatedAt,unreadCount:counts.get(String(c._id))||0};
+      }));
+    }
+
     const convs = await Conversation.find({
       participants: me,
       deletedBy:    { $nin: [me] },

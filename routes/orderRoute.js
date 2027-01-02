@@ -83,6 +83,13 @@ router.post("/", auth, async (req, res) => {
 // ─── GET /api/orders/my ───────────────────────────────────────────────────
 router.get("/my", auth, async (req, res) => {
   try {
+    if (req.query?.notices === "1") {
+      const rows = await Order.find({user:req.user.id,hiddenPurchases:{$ne:req.user.id},buyerStatusSeenAt:null,
+        $or:[{status:{$in:["confirmed","shipped","delivered","returned"]}},{"payment.status":"rejected"}]})
+        .select("status businessName buyerStatusSeenAt payment.status payment.refundStatus")
+        .sort({createdAt:-1}).lean();
+      return res.set("Cache-Control","private, no-store").json(rows);
+    }
     const orders = await Order.find({ user: req.user.id, hiddenPurchases: { $ne: req.user.id } })
       .sort({ createdAt: -1 })
       .lean();
@@ -129,6 +136,16 @@ router.get("/seller", auth, async (req, res) => {
       ? await Prod.find({ businessId: business._id }).select("_id").lean()
       : [];
     const myProductIds = myProducts.map(p => p._id.toString());
+
+    if (req.query?.notices === "1") {
+      if(!business)return res.set("Cache-Control","private, no-store").json([]);
+      const rows=await Order.find({hiddenSales:{$ne:req.user.id},sellerSeenAt:null,$and:[
+        {$or:[{businessId:business._id},{businessId:null,"items.product":{$in:myProductIds}}]},
+        {$or:[{status:{$in:["pending","delivered","returned"]}},{"payment.status":"verifying"},{"payment.refundStatus":"requested"},{deliveryReviewRequestedAt:{$ne:null}}]}
+      ]}).select("status businessName sellerSeenAt payment.status payment.refundStatus deliveryReviewRequestedAt user")
+        .populate("user","name").sort({createdAt:-1}).lean();
+      return res.set("Cache-Control","private, no-store").json(rows.map(({user,...order})=>({...order,buyer:{name:user?.name||"Comprador"}})));
+    }
 
     let orders = [];
     if (business) {
